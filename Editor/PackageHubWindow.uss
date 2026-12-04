@@ -48,10 +48,13 @@
 }
 
 .package-hub-sidebar-title {
-    height: 30px;
-    padding-left: 12px;
-    padding-top: 7px;
+    height: 26px;
+    padding-left: 10px;
+    padding-top: 8px;
+    font-size: 9px;
+    opacity: 0.62;
     -unity-font-style: bold;
+    -unity-text-align: upper-left;
     border-bottom-width: 1px;
     border-bottom-color: rgba(128, 128, 128, 0.2);
 }
@@ -76,7 +79,7 @@
     height: 48px;
     flex-direction: row;
     align-items: center;
-    padding-left: 12px;
+    padding-left: 18px;
     padding-right: 10px;
 }
 
@@ -193,6 +196,7 @@
 
 .package-hub-info-value {
     flex-grow: 1;
+    min-width: 0;
     white-space: normal;
 }
 
@@ -396,6 +400,224 @@
 .package-hub-conversion {
     min-height: 500px;
     flex-grow: 1;
+}
+
+.package-hub-conversion-header {
+    min-height: 48px;
+    flex-direction: row;
+    align-items: center;
+    padding-bottom: 10px;
+}
+
+.package-hub-conversion-step {
+    margin-left: 12px;
+    font-size: 10px;
+    opacity: 0.72;
+}
+
+.package-hub-conversion-body {
+    flex-grow: 1;
+    min-width: 0;
+}
+
+.package-hub-conversion-comparison {
+    min-height: 330px;
+    flex-grow: 1;
+    flex-direction: row;
+    margin-top: 2px;
+    border-width: 1px;
+    border-color: rgba(128, 128, 128, 0.28);
+}
+
+.package-hub-conversion-files {
+    width: 330px;
+    min-width: 280px;
+    padding: 10px;
+    border-right-width: 1px;
+    border-right-color: rgba(128, 128, 128, 0.22);
+}
+
+.package-hub-conversion-preview {
+    flex-grow: 1;
+    min-width: 0;
+    padding: 10px;
+}
+
+.package-hub-conversion-file {
+    min-height: 76px;
+    margin-bottom: 5px;
+    padding: 6px;
+    border-width: 1px;
+    border-color: rgba(128, 128, 128, 0.2);
+    border-radius: 3px;
+    background-color: rgba(128, 128, 128, 0.04);
+}
+
+.package-hub-conversion-file:hover {
+    background-color: rgba(96, 142, 184, 0.1);
+    border-color: rgba(96, 142, 184, 0.46);
+}
+
+.package-hub-conversion-file--selected {
+    background-color: rgba(64, 128, 192, 0.14);
+    border-left-width: 3px;
+    border-left-color: rgb(64, 128, 192);
+}
+
+.package-hub-conversion-file-button {
+    height: 22px;
+    min-width: 0;
+    padding-left: 0;
+    -unity-font-style: bold;
+    -unity-text-align: middle-left;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    background-color: rgba(0, 0, 0, 0);
+    border-width: 0;
+}
+
+.package-hub-conversion-file-kind {
+    margin: 1px 0 5px 2px;
+    font-size: 9px;
+    opacity: 0.66;
+}
+
+.package-hub-conversion-choices {
+    flex-direction: row;
+}
+
+.package-hub-conversion-choice {
+    flex-grow: 1;
+    min-width: 0;
+    height: 24px;
+    margin-right: 4px;
+    font-size: 9px;
+}
+
+.package-hub-conversion-choice--selected {
+    background-color: rgba(64, 128, 192, 0.4);
+    border-color: rgb(74, 145, 210);
+    color: rgb(245, 245, 245);
+    -unity-font-style: bold;
+}
+
+.package-hub-conversion-automatic-file {
+    min-height: 24px;
+    flex-direction: row;
+    align-items: center;
+}
+
+.package-hub-conversion-footer {
+    min-height: 44px;
+    flex-direction: row;
+    align-items: center;
+    justify-content: flex-end;
+    padding-top: 8px;
+}
+
+.package-hub-conversion-footer > .package-hub-muted-text {
+    flex-grow: 1;
+}
+
+.package-hub-conversion-confirm-actions {
+    flex-direction: row;
+    align-items: flex-start;
+}
+
+.package-hub-conversion-confirm-actions > .package-hub-secondary-button {
+    margin-right: 8px;
+}
+
+.package-hub-conversion-plan-step {
+    min-height: 28px;
+    flex-direction: row;
+    align-items: flex-start;
+    margin-bottom: 4px;
+}
+
+.package-hub-conversion-plan-number {
+    width: 22px;
+    min-width: 22px;
+    height: 22px;
+    margin-right: 8px;
+    border-radius: 11px;
+    background-color: rgba(64, 128, 192, 0.25);
+    -unity-font-style: bold;
+    -unity-text-align: middle-center;
+}
+
+.package-hub-semantic-diff {
+    flex-grow: 1;
+    min-width: 0;
+    min-height: 280px;
+    background-color: rgba(18, 18, 18, 0.46);
+    border-width: 1px;
+    border-color: rgba(128, 128, 128, 0.24);
+}
+
+.package-hub-semantic-diff-scroll {
+    flex-grow: 1;
+}
+
+.package-hub-semantic-diff-lines {
+    min-width: 100%;
+}
+
+.package-hub-semantic-diff-line {
+    min-height: 19px;
+    flex-direction: row;
+    align-items: stretch;
+}
+
+.package-hub-semantic-diff-number {
+    width: 38px;
+    min-width: 38px;
+    padding-right: 6px;
+    color: rgba(200, 200, 200, 0.48);
+    background-color: rgba(0, 0, 0, 0.13);
+    -unity-text-align: middle-right;
+}
+
+.package-hub-semantic-diff-marker {
+    width: 20px;
+    min-width: 20px;
+    -unity-font-style: bold;
+    -unity-text-align: middle-center;
+}
+
+.package-hub-semantic-diff-code {
+    min-width: 0;
+    padding-left: 5px;
+    padding-right: 12px;
+    white-space: nowrap;
+}
+
+.package-hub-semantic-diff-line--added {
+    background-color: rgba(55, 150, 78, 0.2);
+    color: rgb(184, 230, 190);
+}
+
+.package-hub-semantic-diff-line--removed {
+    background-color: rgba(185, 68, 68, 0.2);
+    color: rgb(238, 184, 184);
+}
+
+.package-hub-semantic-diff-line--hunk {
+    margin-top: 4px;
+    margin-bottom: 3px;
+    background-color: rgba(64, 128, 192, 0.16);
+    color: rgb(142, 188, 226);
+}
+
+.package-hub-semantic-diff-line--message {
+    opacity: 0.72;
+}
+
+.package-hub-semantic-diff-message {
+    padding: 10px;
+    white-space: normal;
+    opacity: 0.72;
 }
 
 .package-hub-conversion-summary {

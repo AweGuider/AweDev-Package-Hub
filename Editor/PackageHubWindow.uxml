@@ -8,7 +8,7 @@
             <ui:Button name="settings-button" text="Settings" class="package-hub-toolbar-button package-hub-toolbar-button--secondary" />
         </ui:VisualElement>
         <ui:Label name="global-message" class="package-hub-global-message" />
-        <ui:TwoPaneSplitView fixed-pane-index="0" fixed-pane-initial-dimension="240" orientation="Horizontal" class="package-hub-split-view">
+        <ui:TwoPaneSplitView name="main-split-view" fixed-pane-index="0" fixed-pane-initial-dimension="240" orientation="Horizontal" class="package-hub-split-view">
             <ui:VisualElement class="package-hub-sidebar">
                 <ui:Label text="Project" class="package-hub-sidebar-title" />
                 <ui:ListView name="project-navigation-list" class="package-hub-navigation-list package-hub-project-navigation-list" />
@@ -16,7 +16,7 @@
                 <ui:ListView name="package-navigation-list" class="package-hub-navigation-list" />
             </ui:VisualElement>
             <ui:ScrollView mode="Vertical" class="package-hub-detail-scroll">
-                <ui:VisualElement class="package-hub-detail-header">
+                <ui:VisualElement name="detail-header" class="package-hub-detail-header">
                     <ui:Label name="detail-title" text="Package Hub" class="package-hub-detail-title" />
                     <ui:Label name="detail-subtitle" class="package-hub-detail-subtitle" />
                 </ui:VisualElement>

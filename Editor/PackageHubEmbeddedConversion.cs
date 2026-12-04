@@ -243,7 +243,7 @@ namespace AweDev.PackageHub.Editor
 						difference.EmbeddedPath,
 						difference.RelativePath);
 				case PackageHubEmbeddedDifferenceKind.EmbeddedOnly:
-					return ReadPreview(difference.EmbeddedPath, "File exists only in the embedded copy. Transferring it will add it to the repository.");
+					return BuildAddedFilePreview(difference.EmbeddedPath, difference.RelativePath);
 				default:
 					return ReadPreview(difference.RepositoryPath, "File exists only in the repository and does not require transfer.");
 			}
@@ -486,6 +486,43 @@ namespace AweDev.PackageHub.Editor
 				}
 
 				return Success($"{heading}\n\n{Encoding.UTF8.GetString(bytes)}");
+			}
+			catch (Exception exception)
+			{
+				return Failure($"Could not preview '{path}': {exception.Message}");
+			}
+		}
+
+		private static PackageHubCommandResult BuildAddedFilePreview(string path, string relativePath)
+		{
+			try
+			{
+				FileInfo info = new FileInfo(path);
+				if (info.Length > MaximumPreviewBytes)
+				{
+					return Success($"File exists only in the embedded copy and is too large for inline preview ({info.Length} bytes).");
+				}
+
+				byte[] bytes = File.ReadAllBytes(path);
+				if (bytes.Take(8192).Any(value => value == 0))
+				{
+					return Success("Binary file exists only in the embedded copy. Inline text preview is unavailable.");
+				}
+
+				string content = Encoding.UTF8.GetString(bytes).Replace("\r\n", "\n").Replace('\r', '\n');
+				string[] lines = content.Length == 0 ? Array.Empty<string>() : content.Split('\n');
+				StringBuilder preview = new StringBuilder();
+				preview.Append("diff --git a/").Append(relativePath).Append(" b/").Append(relativePath).Append('\n')
+					.Append("new file mode 100644\n")
+					.Append("--- /dev/null\n")
+					.Append("+++ b/").Append(relativePath).Append('\n')
+					.Append("@@ -0,0 +1,").Append(lines.Length).Append(" @@\n");
+				foreach (string line in lines)
+				{
+					preview.Append('+').Append(line).Append('\n');
+				}
+
+				return Success(preview.ToString());
 			}
 			catch (Exception exception)
 			{

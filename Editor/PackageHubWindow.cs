@@ -29,6 +29,7 @@ namespace AweDev.PackageHub.Editor
 		private PackageHubConsumerChangePlan _consumerPlan;
 		private string _consumerPlanFailure;
 		private VisualElement _detailContent;
+		private VisualElement _detailHeader;
 		private Label _detailSubtitle;
 		private Label _detailTitle;
 		private Label _globalMessage;
@@ -44,6 +45,7 @@ namespace AweDev.PackageHub.Editor
 		private Button _settingsButton;
 		private Button _operationLogButton;
 		private Button _refreshButton;
+		private TwoPaneSplitView _splitView;
 		private PackageHubEmbeddedConversionView _conversionView;
 		private PackageHubPushView _pushView;
 		private PackageHubReleaseView _releaseView;
@@ -121,6 +123,8 @@ namespace AweDev.PackageHub.Editor
 			_detailTitle = rootVisualElement.Q<Label>("detail-title");
 			_detailSubtitle = rootVisualElement.Q<Label>("detail-subtitle");
 			_detailContent = rootVisualElement.Q<VisualElement>("detail-content");
+			_detailHeader = rootVisualElement.Q<VisualElement>("detail-header");
+			_splitView = rootVisualElement.Q<TwoPaneSplitView>("main-split-view");
 			_globalMessage = rootVisualElement.Q<Label>("global-message");
 			_refreshButton = rootVisualElement.Q<Button>("refresh-button");
 			_operationLogButton = rootVisualElement.Q<Button>("operation-log-button");
@@ -507,6 +511,7 @@ namespace AweDev.PackageHub.Editor
 
 		private void DrawDetail(NavigationEntry entry)
 		{
+			RestoreStandardLayout();
 			_conversionView = null;
 			_pushView = null;
 			_releaseView = null;
@@ -740,8 +745,8 @@ namespace AweDev.PackageHub.Editor
 			PackageHubRepositorySetting repositorySetting)
 		{
 			SessionState.SetString(LastSelectionKey, package.Id);
-			_detailTitle.text = "Embedded Conversion";
-			_detailSubtitle.text = package.DisplayName;
+			_detailHeader.style.display = DisplayStyle.None;
+			_splitView.CollapseChild(0);
 			_detailContent.Clear();
 			_pushView = null;
 			_releaseView = null;
@@ -757,14 +762,27 @@ namespace AweDev.PackageHub.Editor
 		private void CloseConversion()
 		{
 			_conversionView = null;
+			RestoreStandardLayout();
 			RefreshAll(false);
 		}
 
 		private void HandleConversionStarted(string message)
 		{
 			_conversionView = null;
+			RestoreStandardLayout();
 			RefreshAll(false);
 			SetTransientMessage(message);
+		}
+
+		private void RestoreStandardLayout()
+		{
+			if (_detailHeader == null || _splitView == null)
+			{
+				return;
+			}
+
+			_detailHeader.style.display = DisplayStyle.Flex;
+			_splitView.UnCollapse();
 		}
 
 		private void OpenPackageReview(
