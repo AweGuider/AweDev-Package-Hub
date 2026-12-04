@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Threading.Tasks;
 
 using UnityEditor;
 using UnityEngine;
@@ -19,17 +20,27 @@ namespace AweDev.PackageHub.Editor
 		private const string StyleSheetPath = "Packages/com.awedev.package-hub/Editor/PackageHubWindow.uss";
 		private const string VisualTreePath = "Packages/com.awedev.package-hub/Editor/PackageHubWindow.uxml";
 
-		private readonly Dictionary<string, string> _gitFailures = new Dictionary<string, string>(StringComparer.Ordinal);
-		private readonly Dictionary<string, PackageHubGitStatus> _gitStatuses = new Dictionary<string, PackageHubGitStatus>(StringComparer.Ordinal);
+		private readonly Dictionary<string, PackageHubPackageInspection> _packageInspections =
+			new Dictionary<string, PackageHubPackageInspection>(StringComparer.Ordinal);
 		private readonly List<NavigationEntry> _navigationEntries = new List<NavigationEntry>();
+		private readonly List<NavigationEntry> _packageNavigationEntries = new List<NavigationEntry>();
+		private readonly List<NavigationEntry> _projectNavigationEntries = new List<NavigationEntry>();
 
+		private PackageHubConsumerChangePlan _consumerPlan;
+		private string _consumerPlanFailure;
 		private VisualElement _detailContent;
 		private Label _detailSubtitle;
 		private Label _detailTitle;
 		private Label _globalMessage;
-		private ListView _navigationList;
+		private ListView _packageNavigationList;
+		private ListView _projectNavigationList;
 		private PackageHubSettingsData _settings;
 		private string _settingsFailure;
+		private Task<PackageHubInspectionResult> _inspectionTask;
+		private bool _inspectionPending;
+		private bool _inspectionRefreshPending;
+		private bool _hasInspectionResult;
+		private bool _suppressNavigationSelection;
 		private Button _settingsButton;
 		private Button _operationLogButton;
 		private Button _refreshButton;
@@ -50,17 +61,19 @@ namespace AweDev.PackageHub.Editor
 		private void OnEnable()
 		{
 			LoadSettings();
+			EditorApplication.update += HandleInspectionUpdate;
 			PackageHubOperationCoordinator.StateChanged += HandleStateChanged;
 		}
 
 		private void OnDisable()
 		{
+			EditorApplication.update -= HandleInspectionUpdate;
 			PackageHubOperationCoordinator.StateChanged -= HandleStateChanged;
 		}
 
 		private void OnFocus()
 		{
-			if (_navigationList != null)
+			if (_packageNavigationList != null)
 			{
 				if (_releaseView != null)
 				{
@@ -103,7 +116,8 @@ namespace AweDev.PackageHub.Editor
 			visualTree.CloneTree(rootVisualElement);
 			rootVisualElement.styleSheets.Add(styleSheet);
 
-			_navigationList = rootVisualElement.Q<ListView>("navigation-list");
+			_projectNavigationList = rootVisualElement.Q<ListView>("project-navigation-list");
+			_packageNavigationList = rootVisualElement.Q<ListView>("package-navigation-list");
 			_detailTitle = rootVisualElement.Q<Label>("detail-title");
 			_detailSubtitle = rootVisualElement.Q<Label>("detail-subtitle");
 			_detailContent = rootVisualElement.Q<VisualElement>("detail-content");
@@ -112,7 +126,8 @@ namespace AweDev.PackageHub.Editor
 			_operationLogButton = rootVisualElement.Q<Button>("operation-log-button");
 			_settingsButton = rootVisualElement.Q<Button>("settings-button");
 
-			ConfigureNavigation();
+			ConfigureNavigation(_projectNavigationList, _projectNavigationEntries, _packageNavigationList);
+			ConfigureNavigation(_packageNavigationList, _packageNavigationEntries, _projectNavigationList);
 			_refreshButton.clicked += RefreshCurrentView;
 			_operationLogButton.clicked += RevealOperationLog;
 			_settingsButton.clicked += RevealSettings;
@@ -120,14 +135,17 @@ namespace AweDev.PackageHub.Editor
 			RefreshAll(true);
 		}
 
-		private void ConfigureNavigation()
+		private void ConfigureNavigation(
+			ListView list,
+			List<NavigationEntry> entries,
+			ListView otherList)
 		{
-			_navigationList.itemsSource = _navigationEntries;
-			_navigationList.fixedItemHeight = NavigationItemHeight;
-			_navigationList.selectionType = SelectionType.Single;
-			_navigationList.makeItem = MakeNavigationItem;
-			_navigationList.bindItem = BindNavigationItem;
-			_navigationList.selectionChanged += HandleNavigationSelectionChanged;
+			list.itemsSource = entries;
+			list.fixedItemHeight = NavigationItemHeight;
+			list.selectionType = SelectionType.Single;
+			list.makeItem = MakeNavigationItem;
+			list.bindItem = (row, index) => BindNavigationItem(entries, row, index);
+			list.selectionChanged += selectedItems => HandleNavigationSelectionChanged(selectedItems, otherList);
 		}
 
 		private void RefreshCurrentView()
@@ -186,9 +204,12 @@ namespace AweDev.PackageHub.Editor
 			return row;
 		}
 
-		private void BindNavigationItem(VisualElement row, int index)
+		private static void BindNavigationItem(
+			IList<NavigationEntry> entries,
+			VisualElement row,
+			int index)
 		{
-			NavigationEntry entry = _navigationEntries[index];
+			NavigationEntry entry = entries[index];
 			row.Q<Label>("navigation-title").text = entry.DisplayName;
 			row.Q<Label>("navigation-summary").text = entry.Summary;
 			row.Q<Label>("navigation-attention").style.display = entry.RequiresAttention
@@ -196,14 +217,24 @@ namespace AweDev.PackageHub.Editor
 				: DisplayStyle.None;
 		}
 
-		private void HandleNavigationSelectionChanged(IEnumerable<object> selectedItems)
+		private void HandleNavigationSelectionChanged(
+			IEnumerable<object> selectedItems,
+			ListView otherList)
 		{
+			if (_suppressNavigationSelection)
+			{
+				return;
+			}
+
 			NavigationEntry entry = selectedItems.OfType<NavigationEntry>().FirstOrDefault();
 			if (entry == null)
 			{
 				return;
 			}
 
+			_suppressNavigationSelection = true;
+			otherList.ClearSelection();
+			_suppressNavigationSelection = false;
 			SessionState.SetString(LastSelectionKey, entry.Id);
 			DrawDetail(entry);
 		}
@@ -211,16 +242,15 @@ namespace AweDev.PackageHub.Editor
 		private void RefreshAll(bool selectInitialEntry)
 		{
 			LoadSettings();
-			RefreshGitStates();
+			RequestInspectionRefresh();
 			BuildNavigationEntries();
-			_navigationList.Rebuild();
+			RebuildNavigationLists();
 			UpdateGlobalMessage();
 
-			int selectedIndex = ResolveSelectionIndex(selectInitialEntry);
-			if (selectedIndex >= 0)
+			NavigationEntry selectedEntry = ResolveSelection(selectInitialEntry);
+			if (selectedEntry != null)
 			{
-				_navigationList.SetSelection(selectedIndex);
-				DrawDetail(_navigationEntries[selectedIndex]);
+				SelectNavigationEntry(selectedEntry);
 			}
 			else
 			{
@@ -239,36 +269,76 @@ namespace AweDev.PackageHub.Editor
 			_settingsFailure = null;
 		}
 
-		private void RefreshGitStates()
+		private void RequestInspectionRefresh()
 		{
-			_gitStatuses.Clear();
-			_gitFailures.Clear();
 			if (_settings == null)
 			{
 				return;
 			}
 
-			foreach (PackageHubRepositorySetting repositorySetting in _settings.Repositories)
+			if (_inspectionTask != null)
 			{
-				if (string.IsNullOrWhiteSpace(repositorySetting.PackageId) || string.IsNullOrWhiteSpace(repositorySetting.LocalPath))
+				_inspectionRefreshPending = true;
+				return;
+			}
+
+			_inspectionPending = true;
+			_inspectionTask = PackageHubInspectionService.InspectAsync(_settings);
+		}
+
+		private void HandleInspectionUpdate()
+		{
+			if (_inspectionTask == null || !_inspectionTask.IsCompleted)
+			{
+				return;
+			}
+
+			try
+			{
+				PackageHubInspectionResult result = _inspectionTask.GetAwaiter().GetResult();
+				_packageInspections.Clear();
+				foreach (KeyValuePair<string, PackageHubPackageInspection> package in result.Packages)
 				{
-					continue;
+					_packageInspections[package.Key] = package.Value;
 				}
 
-				if (PackageHubGitClient.TryGetStatus(repositorySetting.LocalPath, out PackageHubGitStatus status, out string failureReason))
+				_consumerPlan = result.ConsumerPlan;
+				_consumerPlanFailure = result.ConsumerFailure;
+				_hasInspectionResult = true;
+			}
+			catch (Exception exception)
+			{
+				_consumerPlan = null;
+				_consumerPlanFailure = $"[Package Hub] Background inspection failed: {exception.GetBaseException().Message}";
+				_hasInspectionResult = true;
+			}
+
+			_inspectionTask = null;
+			_inspectionPending = false;
+			BuildNavigationEntries();
+			RebuildNavigationLists();
+			UpdateGlobalMessage();
+			if (_conversionView == null && _pushView == null && _releaseView == null && _reviewView == null)
+			{
+				NavigationEntry selectedEntry = ResolveSelection(false);
+				if (selectedEntry != null)
 				{
-					_gitStatuses[repositorySetting.PackageId] = status;
+					SelectNavigationEntry(selectedEntry);
 				}
-				else
-				{
-					_gitFailures[repositorySetting.PackageId] = failureReason;
-				}
+			}
+
+			if (_inspectionRefreshPending)
+			{
+				_inspectionRefreshPending = false;
+				RequestInspectionRefresh();
 			}
 		}
 
 		private void BuildNavigationEntries()
 		{
 			_navigationEntries.Clear();
+			_projectNavigationEntries.Clear();
+			_packageNavigationEntries.Clear();
 			BuildProjectUpdateEntry();
 			if (_settings == null)
 			{
@@ -279,12 +349,14 @@ namespace AweDev.PackageHub.Editor
 			{
 				PackageHubPackageState state = PackageHubOperationCoordinator.GetPackageState(package);
 				bool requiresAttention = RequiresAttention(package.Id, state);
-				_navigationEntries.Add(new NavigationEntry(
+				NavigationEntry entry = new NavigationEntry(
 					package.Id,
 					package.DisplayName,
 					GetNavigationSummary(package.Id, state),
 					requiresAttention,
-					package));
+					package);
+				_navigationEntries.Add(entry);
+				_packageNavigationEntries.Add(entry);
 			}
 		}
 
@@ -298,14 +370,18 @@ namespace AweDev.PackageHub.Editor
 			}
 
 			return state.Mode == PackageHubMode.LocalDevelopment &&
-				_gitStatuses.TryGetValue(packageId, out PackageHubGitStatus gitStatus) &&
+				TryGetGitStatus(packageId, out PackageHubGitStatus gitStatus) &&
 				(!gitStatus.IsClean || gitStatus.Ahead > 0 || gitStatus.Behind > 0);
 		}
 
 		private string GetNavigationSummary(string packageId, PackageHubPackageState state)
 		{
-			if (state.Mode == PackageHubMode.LocalDevelopment &&
-				_gitStatuses.TryGetValue(packageId, out PackageHubGitStatus gitStatus))
+			if (state.Mode == PackageHubMode.LocalDevelopment && _inspectionPending)
+			{
+				return "Checking repository…";
+			}
+
+			if (state.Mode == PackageHubMode.LocalDevelopment && TryGetGitStatus(packageId, out PackageHubGitStatus gitStatus))
 			{
 				if (!gitStatus.IsClean)
 				{
@@ -332,22 +408,27 @@ namespace AweDev.PackageHub.Editor
 
 		private void BuildProjectUpdateEntry()
 		{
-			bool inspected = TryBuildConsumerChangePlan(out PackageHubConsumerChangePlan plan, out string failureReason);
+			bool inspected = _hasInspectionResult && _consumerPlan != null;
+			PackageHubConsumerChangePlan plan = _consumerPlan;
+			string failureReason = _consumerPlanFailure;
 			IReadOnlyList<string> changedPaths = inspected
 				? plan.ChangedPaths.OrderBy(path => path, StringComparer.Ordinal).ToArray()
 				: Array.Empty<string>();
 			string projectUpdateFailure = inspected && changedPaths.Count == 0
 				? plan.CommitBlockReason
 				: failureReason;
-			bool requiresAttention = !inspected || changedPaths.Count > 0 || !string.IsNullOrWhiteSpace(projectUpdateFailure);
-			string summary = !inspected
+			bool requiresAttention = !_inspectionPending &&
+				(!inspected || changedPaths.Count > 0 || !string.IsNullOrWhiteSpace(projectUpdateFailure));
+			string summary = _inspectionPending
+				? "Checking dependencies…"
+				: !inspected
 				? "Unavailable"
 				: !string.IsNullOrWhiteSpace(projectUpdateFailure)
 					? "Staged changes blocked"
 					: changedPaths.Count > 0
 						? $"{changedPaths.Count} pending"
 						: "Clean";
-			_navigationEntries.Add(new NavigationEntry(
+			NavigationEntry entry = new NavigationEntry(
 				ProjectUpdateEntryId,
 				"Project Update",
 				summary,
@@ -356,28 +437,61 @@ namespace AweDev.PackageHub.Editor
 				changedPaths,
 				projectUpdateFailure,
 				inspected ? plan.IgnoredPackageIds : Array.Empty<string>(),
-				inspected ? plan.ChangedPackageIds : Array.Empty<string>()));
+				inspected ? plan.ChangedPackageIds : Array.Empty<string>());
+			_navigationEntries.Add(entry);
+			_projectNavigationEntries.Add(entry);
 		}
 
-		private int ResolveSelectionIndex(bool selectInitialEntry)
+		private NavigationEntry ResolveSelection(bool selectInitialEntry)
 		{
 			if (_navigationEntries.Count == 0)
 			{
-				return -1;
+				return null;
 			}
 
 			if (selectInitialEntry)
 			{
-				int attentionIndex = _navigationEntries.FindIndex(entry => entry.RequiresAttention);
-				if (attentionIndex >= 0)
+				NavigationEntry attentionEntry = _navigationEntries.FirstOrDefault(entry => entry.RequiresAttention);
+				if (attentionEntry != null)
 				{
-					return attentionIndex;
+					return attentionEntry;
 				}
 			}
 
 			string selectedId = SessionState.GetString(LastSelectionKey, string.Empty);
-			int previousIndex = _navigationEntries.FindIndex(entry => entry.Id == selectedId);
-			return previousIndex >= 0 ? previousIndex : 0;
+			return _navigationEntries.FirstOrDefault(entry => entry.Id == selectedId) ?? _navigationEntries[0];
+		}
+
+		private void RebuildNavigationLists()
+		{
+			_projectNavigationList.Rebuild();
+			_packageNavigationList.Rebuild();
+		}
+
+		private void SelectNavigationEntry(NavigationEntry entry)
+		{
+			_suppressNavigationSelection = true;
+			if (entry.IsProjectUpdate)
+			{
+				_packageNavigationList.ClearSelection();
+				_projectNavigationList.SetSelection(_projectNavigationEntries.IndexOf(entry));
+			}
+			else
+			{
+				_projectNavigationList.ClearSelection();
+				_packageNavigationList.SetSelection(_packageNavigationEntries.IndexOf(entry));
+			}
+			_suppressNavigationSelection = false;
+			SessionState.SetString(LastSelectionKey, entry.Id);
+			DrawDetail(entry);
+		}
+
+		private bool TryGetGitStatus(string packageId, out PackageHubGitStatus status)
+		{
+			status = null;
+			return _packageInspections.TryGetValue(packageId, out PackageHubPackageInspection inspection) &&
+				inspection.GitStatus != null &&
+				(status = inspection.GitStatus) != null;
 		}
 
 		private void UpdateGlobalMessage()
@@ -411,15 +525,24 @@ namespace AweDev.PackageHub.Editor
 		private void DrawProjectUpdateDetail(NavigationEntry entry)
 		{
 			_detailSubtitle.text = "Consumer package dependencies";
-			string state = !string.IsNullOrWhiteSpace(entry.FailureReason)
+			string state = _inspectionPending
+				? "Checking"
+				: !string.IsNullOrWhiteSpace(entry.FailureReason)
 				? "Unavailable"
 				: entry.ChangedPaths.Count > 0
 					? "Pending review"
 					: "Up to date";
 			AddStatusCard(
 				state,
-				entry.FailureReason ?? GetProjectUpdateSummary(entry.ChangedPaths.Count, entry.IgnoredPackageIds.Count),
+				_inspectionPending
+					? "Checking consumer dependency files…"
+					: entry.FailureReason ?? GetProjectUpdateSummary(entry.ChangedPaths.Count, entry.IgnoredPackageIds.Count),
 				entry.RequiresAttention);
+			if (_inspectionPending)
+			{
+				AddLoadingRow(_detailContent, "Checking dependency changes and commit safety…");
+				return;
+			}
 
 			VisualElement card = CreateCard("Dependency files");
 			if (entry.ChangedPaths.Count == 0)
@@ -522,17 +645,19 @@ namespace AweDev.PackageHub.Editor
 			PackageHubPackageState state,
 			PackageHubRepositorySetting repositorySetting)
 		{
-			PackageHubOperationCoordinator.TryValidateUseStable(
-				package,
-				repositorySetting.InstallTag,
-				out string stableFailure);
-			bool canUseStable = string.IsNullOrWhiteSpace(stableFailure);
-			PackageHubOperationCoordinator.TryValidateUseLocal(
-				package,
-				repositorySetting.LocalPath,
-				out string localFailure);
-			bool canUseLocal = string.IsNullOrWhiteSpace(localFailure);
-			_gitStatuses.TryGetValue(package.Id, out PackageHubGitStatus gitStatus);
+			if (_inspectionPending || !_packageInspections.TryGetValue(package.Id, out PackageHubPackageInspection inspection))
+			{
+				VisualElement loadingActions = CreateCard("Available action");
+				AddLoadingRow(loadingActions, "Checking repository and project safety…");
+				_detailContent.Add(loadingActions);
+				return;
+			}
+
+			bool canUseStable = inspection.CanUseStable;
+			string stableFailure = inspection.StableFailure;
+			bool canUseLocal = inspection.CanUseLocal;
+			string localFailure = inspection.LocalFailure;
+			PackageHubGitStatus gitStatus = inspection.GitStatus;
 			PackageHubActionDecision decision = PackageHubActionPolicy.Resolve(state, gitStatus, canUseStable, canUseLocal);
 
 			VisualElement actions = CreateCard("Available action");
@@ -742,9 +867,9 @@ namespace AweDev.PackageHub.Editor
 		private void RefreshNavigationState()
 		{
 			LoadSettings();
-			RefreshGitStates();
+			RequestInspectionRefresh();
 			BuildNavigationEntries();
-			_navigationList.Rebuild();
+			RebuildNavigationLists();
 			UpdateGlobalMessage();
 		}
 
@@ -880,13 +1005,20 @@ namespace AweDev.PackageHub.Editor
 
 		private void DrawGitSummary(VisualElement card, string packageId)
 		{
-			if (_gitFailures.TryGetValue(packageId, out string failureReason))
+			if (_inspectionPending)
 			{
-				AddMutedText(card, failureReason);
+				AddLoadingRow(card, "Checking repository state…");
 				return;
 			}
 
-			if (!_gitStatuses.TryGetValue(packageId, out PackageHubGitStatus status))
+			if (_packageInspections.TryGetValue(packageId, out PackageHubPackageInspection inspection) &&
+				!string.IsNullOrWhiteSpace(inspection.GitFailure))
+			{
+				AddMutedText(card, inspection.GitFailure);
+				return;
+			}
+
+			if (!TryGetGitStatus(packageId, out PackageHubGitStatus status))
 			{
 				AddInfoRow(card, "Git", "Repository not inspected");
 				return;
@@ -987,6 +1119,19 @@ namespace AweDev.PackageHub.Editor
 			parent.Add(label);
 		}
 
+		private static void AddLoadingRow(VisualElement parent, string text)
+		{
+			VisualElement row = new VisualElement();
+			row.AddToClassList("package-hub-loading-row");
+			Label indicator = new Label("●");
+			indicator.AddToClassList("package-hub-loading-indicator");
+			Label label = new Label(text);
+			label.AddToClassList("package-hub-muted-text");
+			row.Add(indicator);
+			row.Add(label);
+			parent.Add(row);
+		}
+
 		private static void AddPathRow(VisualElement parent, string path)
 		{
 			Label label = new Label(path);
@@ -1060,7 +1205,7 @@ namespace AweDev.PackageHub.Editor
 
 		private void HandleStateChanged()
 		{
-			if (_navigationList == null)
+			if (_packageNavigationList == null)
 			{
 				return;
 			}

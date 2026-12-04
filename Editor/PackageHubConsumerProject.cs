@@ -9,11 +9,13 @@ namespace AweDev.PackageHub.Editor
 	internal static class PackageHubConsumerProject
 	{
 		private const string ManifestRelativePath = "Packages/manifest.json";
+		private static readonly string CachedProjectRoot =
+			Directory.GetParent(Application.dataPath)?.FullName ?? Application.dataPath;
 		private static readonly Regex InstallTagPattern = new Regex(
 			@"^v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$",
 			RegexOptions.Compiled | RegexOptions.CultureInvariant);
 
-		public static string ProjectRoot => Directory.GetParent(Application.dataPath)?.FullName ?? Application.dataPath;
+		public static string ProjectRoot => CachedProjectRoot;
 
 		public static bool TryGetDependencyIdentifier(string packageId, out string identifier, out string failureReason)
 		{

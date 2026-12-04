@@ -10,10 +10,12 @@
         <ui:Label name="global-message" class="package-hub-global-message" />
         <ui:TwoPaneSplitView fixed-pane-index="0" fixed-pane-initial-dimension="240" orientation="Horizontal" class="package-hub-split-view">
             <ui:VisualElement class="package-hub-sidebar">
-                <ui:Label text="Packages" class="package-hub-sidebar-title" />
-                <ui:ListView name="navigation-list" class="package-hub-navigation-list" />
+                <ui:Label text="Project" class="package-hub-sidebar-title" />
+                <ui:ListView name="project-navigation-list" class="package-hub-navigation-list package-hub-project-navigation-list" />
+                <ui:Label text="Packages" class="package-hub-sidebar-title package-hub-sidebar-title--section" />
+                <ui:ListView name="package-navigation-list" class="package-hub-navigation-list" />
             </ui:VisualElement>
-            <ui:ScrollView class="package-hub-detail-scroll">
+            <ui:ScrollView mode="Vertical" class="package-hub-detail-scroll">
                 <ui:VisualElement class="package-hub-detail-header">
                     <ui:Label name="detail-title" text="Package Hub" class="package-hub-detail-title" />
                     <ui:Label name="detail-subtitle" class="package-hub-detail-subtitle" />
