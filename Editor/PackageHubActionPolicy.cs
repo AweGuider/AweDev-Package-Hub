@@ -6,7 +6,8 @@ namespace AweDev.PackageHub.Editor
 		InstallStable,
 		ReviewChanges,
 		Push,
-		RepairStable
+		RepairStable,
+		ConvertEmbedded
 	}
 
 	internal readonly struct PackageHubActionDecision
@@ -26,7 +27,8 @@ namespace AweDev.PackageHub.Editor
 		public static PackageHubActionDecision Resolve(
 			PackageHubPackageState state,
 			PackageHubGitStatus gitStatus,
-			bool canUseStable)
+			bool canUseStable,
+			bool canUseLocal)
 		{
 			switch (state.Mode)
 			{
@@ -38,6 +40,8 @@ namespace AweDev.PackageHub.Editor
 					return new PackageHubActionDecision(PackageHubPrimaryAction.Push, "Push Changes");
 				case PackageHubMode.AttentionRequired when canUseStable:
 					return new PackageHubActionDecision(PackageHubPrimaryAction.RepairStable, "Use Stable");
+				case PackageHubMode.EmbeddedCopy when canUseLocal:
+					return new PackageHubActionDecision(PackageHubPrimaryAction.ConvertEmbedded, "Review Conversion");
 				default:
 					return new PackageHubActionDecision(PackageHubPrimaryAction.None, null);
 			}

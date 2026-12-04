@@ -277,6 +277,33 @@ namespace AweDev.PackageHub.Editor
 			}
 		}
 
+		public static PackageHubCommandResult GetFileComparisonDiff(
+			string repositoryPath,
+			string originalPath,
+			string proposedPath,
+			string displayPath)
+		{
+			if (!File.Exists(originalPath) || !File.Exists(proposedPath))
+			{
+				return Failure($"[Package Hub] Both files are required for comparison: '{displayPath}'.");
+			}
+
+			PackageHubCommandResult diff = RunGit(
+				repositoryPath,
+				new[] { "diff", "--no-index", "--no-ext-diff", "--", originalPath, proposedPath });
+			if (diff.ExitCode == 1)
+			{
+				diff.ExitCode = 0;
+			}
+
+			diff.StandardOutput = diff.StandardOutput
+				.Replace(originalPath.Replace('\\', '/'), $"a/{displayPath}")
+				.Replace(proposedPath.Replace('\\', '/'), $"b/{displayPath}")
+				.Replace(originalPath, $"a/{displayPath}")
+				.Replace(proposedPath, $"b/{displayPath}");
+			return diff;
+		}
+
 		private static PackageHubCommandResult CommitStaged(string repositoryRoot, string message)
 		{
 			PackageHubCommandResult stagedCheck = RunGit(repositoryRoot, new[] { "diff", "--cached", "--quiet" });

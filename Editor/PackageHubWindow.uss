@@ -356,6 +356,23 @@
     min-width: 110px;
 }
 
+.package-hub-conversion {
+    min-height: 500px;
+    flex-grow: 1;
+}
+
+.package-hub-conversion-summary {
+    margin-bottom: 10px;
+    padding: 10px 12px;
+    border-width: 1px;
+    border-color: rgba(128, 128, 128, 0.28);
+    border-radius: 3px;
+}
+
+.package-hub-conversion-actions {
+    padding-top: 10px;
+}
+
 .package-hub-muted-text {
     white-space: normal;
     opacity: 0.68;

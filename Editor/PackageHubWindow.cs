@@ -33,6 +33,7 @@ namespace AweDev.PackageHub.Editor
 		private Button _settingsButton;
 		private Button _operationLogButton;
 		private Button _refreshButton;
+		private PackageHubEmbeddedConversionView _conversionView;
 		private PackageHubReviewView _reviewView;
 
 		[MenuItem("Window/AweDev/Package Hub")]
@@ -59,7 +60,12 @@ namespace AweDev.PackageHub.Editor
 		{
 			if (_navigationList != null)
 			{
-				if (_reviewView != null)
+				if (_conversionView != null)
+				{
+					_conversionView.RefreshState();
+					RefreshNavigationState();
+				}
+				else if (_reviewView != null)
 				{
 					_reviewView.RefreshState();
 					RefreshNavigationState();
@@ -114,6 +120,13 @@ namespace AweDev.PackageHub.Editor
 
 		private void RefreshCurrentView()
 		{
+			if (_conversionView != null)
+			{
+				_conversionView.RefreshState();
+				RefreshNavigationState();
+				return;
+			}
+
 			if (_reviewView != null)
 			{
 				_reviewView.RefreshState();
@@ -354,6 +367,7 @@ namespace AweDev.PackageHub.Editor
 
 		private void DrawDetail(NavigationEntry entry)
 		{
+			_conversionView = null;
 			_reviewView = null;
 			_detailContent.Clear();
 			_detailTitle.text = entry.DisplayName;
@@ -494,7 +508,7 @@ namespace AweDev.PackageHub.Editor
 				out string localFailure);
 			bool canUseLocal = string.IsNullOrWhiteSpace(localFailure);
 			_gitStatuses.TryGetValue(package.Id, out PackageHubGitStatus gitStatus);
-			PackageHubActionDecision decision = PackageHubActionPolicy.Resolve(state, gitStatus, canUseStable);
+			PackageHubActionDecision decision = PackageHubActionPolicy.Resolve(state, gitStatus, canUseStable, canUseLocal);
 
 			VisualElement actions = CreateCard("Available action");
 			if (decision.Action != PackageHubPrimaryAction.None)
@@ -532,6 +546,10 @@ namespace AweDev.PackageHub.Editor
 			{
 				AddMutedText(actions, GetShortFailure(stableFailure));
 			}
+			else if (state.Mode == PackageHubMode.EmbeddedCopy && !canUseLocal)
+			{
+				AddMutedText(actions, GetShortFailure(localFailure));
+			}
 
 			_detailContent.Add(actions);
 		}
@@ -553,7 +571,40 @@ namespace AweDev.PackageHub.Editor
 				case PackageHubPrimaryAction.Push:
 					PushChanges(repositorySetting.LocalPath);
 					break;
+				case PackageHubPrimaryAction.ConvertEmbedded:
+					OpenEmbeddedConversion(package, repositorySetting);
+					break;
 			}
+		}
+
+		private void OpenEmbeddedConversion(
+			PackageHubPackageDefinition package,
+			PackageHubRepositorySetting repositorySetting)
+		{
+			SessionState.SetString(LastSelectionKey, package.Id);
+			_detailTitle.text = "Embedded Conversion";
+			_detailSubtitle.text = package.DisplayName;
+			_detailContent.Clear();
+			_reviewView = null;
+			_conversionView = new PackageHubEmbeddedConversionView(
+				package,
+				repositorySetting.LocalPath,
+				CloseConversion,
+				HandleConversionStarted);
+			_detailContent.Add(_conversionView);
+		}
+
+		private void CloseConversion()
+		{
+			_conversionView = null;
+			RefreshAll(false);
+		}
+
+		private void HandleConversionStarted(string message)
+		{
+			_conversionView = null;
+			RefreshAll(false);
+			SetTransientMessage(message);
 		}
 
 		private void OpenPackageReview(
@@ -607,6 +658,7 @@ namespace AweDev.PackageHub.Editor
 			Action<bool> onRepositoryChanged = null)
 		{
 			SessionState.SetString(LastSelectionKey, contextId);
+			_conversionView = null;
 			_detailTitle.text = "Review & Commit";
 			_detailSubtitle.text = contextTitle;
 			_detailContent.Clear();
@@ -948,7 +1000,7 @@ namespace AweDev.PackageHub.Editor
 
 			if (state.Mode == PackageHubMode.EmbeddedCopy)
 			{
-				return "Guided conversion will be available from this state.";
+				return "Configure and validate a local repository to begin guided conversion.";
 			}
 
 			if (state.Mode == PackageHubMode.Resolving)
