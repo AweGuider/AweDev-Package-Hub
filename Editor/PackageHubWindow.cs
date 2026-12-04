@@ -679,18 +679,21 @@ namespace AweDev.PackageHub.Editor
 			{
 				AddSecondaryAction(actions, "Use For Development", () => UseLocalDevelopment(package, repositorySetting));
 			}
-			else if (state.Mode == PackageHubMode.LocalDevelopment && canUseStable)
+			else if (state.Mode == PackageHubMode.LocalDevelopment)
 			{
-				AddSecondaryAction(actions, "Return To Stable", () => UseStable(package, repositorySetting));
+				if (canUseStable)
+				{
+					AddSecondaryAction(actions, "Return To Stable", () => UseStable(package, repositorySetting));
+				}
+
+				if (gitStatus != null && gitStatus.IsClean && gitStatus.Ahead == 0 && gitStatus.Behind == 0)
+				{
+					AddSecondaryAction(actions, "Prepare Release", () => OpenRelease(package, repositorySetting));
+				}
 			}
 			else if (state.Mode == PackageHubMode.NotInstalled && canUseLocal)
 			{
 				AddSecondaryAction(actions, "Use Local Development", () => UseLocalDevelopment(package, repositorySetting));
-			}
-			else if (state.Mode == PackageHubMode.LocalDevelopment &&
-				gitStatus != null && gitStatus.IsClean && gitStatus.Ahead == 0 && gitStatus.Behind == 0)
-			{
-				AddSecondaryAction(actions, "Prepare Release", () => OpenRelease(package, repositorySetting));
 			}
 
 			if (state.Mode == PackageHubMode.Stable && !canUseLocal)
