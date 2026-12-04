@@ -30,6 +30,16 @@ namespace AweDev.PackageHub.Editor
 
 		public static PackageHubPackageState GetPackageState(string packageId)
 		{
+			return GetPackageState(packageId, null);
+		}
+
+		public static PackageHubPackageState GetPackageState(PackageHubPackageDefinition package)
+		{
+			return GetPackageState(package.Id, package.GitUrl);
+		}
+
+		private static PackageHubPackageState GetPackageState(string packageId, string expectedGitUrl)
+		{
 			if (_operation != null && _operation.PackageId == packageId && IsBusy)
 			{
 				return new PackageHubPackageState
@@ -51,20 +61,53 @@ namespace AweDev.PackageHub.Editor
 				};
 			}
 
+			if (!PackageHubConsumerProject.TryGetDependencyIdentifier(
+				packageId,
+				out string dependencyIdentifier,
+				out string manifestFailure))
+			{
+				return new PackageHubPackageState
+				{
+					Mode = PackageHubMode.Unavailable,
+					Source = package.source,
+					Version = package.version,
+					ResolvedPath = package.resolvedPath,
+					Message = manifestFailure
+				};
+			}
+
 			PackageHubMode mode;
+			string message;
 			switch (package.source)
 			{
 				case PackageSource.Git:
-					mode = PackageHubMode.Stable;
+					bool isTaggedGitDependency = PackageHubConsumerProject.TryParseTaggedGitDependency(
+						dependencyIdentifier,
+						out string dependencyGitUrl,
+						out string installTag);
+					bool matchesCatalog = string.IsNullOrWhiteSpace(expectedGitUrl) ||
+						string.Equals(
+							NormalizeGitUrl(dependencyGitUrl),
+							NormalizeGitUrl(expectedGitUrl),
+							StringComparison.OrdinalIgnoreCase);
+					mode = isTaggedGitDependency && matchesCatalog
+						? PackageHubMode.Stable
+						: PackageHubMode.AttentionRequired;
+					message = mode == PackageHubMode.Stable
+						? $"Installed from Git tag {installTag}."
+						: "Git dependency must use this package's repository with an explicit semantic version tag.";
 					break;
 				case PackageSource.Local:
 					mode = PackageHubMode.LocalDevelopment;
+					message = "Using the configured local development repository.";
 					break;
 				case PackageSource.Embedded:
-					mode = PackageHubMode.AttentionRequired;
+					mode = PackageHubMode.EmbeddedCopy;
+					message = "This package is copied into the project and is not connected to its shared repository.";
 					break;
 				default:
 					mode = PackageHubMode.AttentionRequired;
+					message = $"Package source '{package.source}' is not managed by Package Hub.";
 					break;
 			}
 
@@ -73,10 +116,9 @@ namespace AweDev.PackageHub.Editor
 				Mode = mode,
 				Source = package.source,
 				Version = package.version,
+				DependencyIdentifier = dependencyIdentifier,
 				ResolvedPath = package.resolvedPath,
-				Message = mode == PackageHubMode.AttentionRequired
-					? $"Package source '{package.source}' is not a managed Stable or Local Development dependency."
-					: package.packageId
+				Message = message
 			};
 		}
 
@@ -85,19 +127,7 @@ namespace AweDev.PackageHub.Editor
 			string localRepositoryPath,
 			out string failureReason)
 		{
-			failureReason = null;
-			if (IsBusy)
-			{
-				failureReason = "[Package Hub] Another Package Manager operation is active.";
-				return false;
-			}
-
-			if (!TryValidateLocalPackage(package, localRepositoryPath, out failureReason))
-			{
-				return false;
-			}
-
-			if (!TryValidateConsumerDependencyFiles(out failureReason))
+			if (!TryValidateUseLocal(package, localRepositoryPath, out failureReason))
 			{
 				return false;
 			}
@@ -111,16 +141,46 @@ namespace AweDev.PackageHub.Editor
 			string tag,
 			out string failureReason)
 		{
-			failureReason = null;
+			if (!TryValidateUseStable(package, tag, out failureReason))
+			{
+				return false;
+			}
+
+			return TryStartAdd(package.Id, $"{package.GitUrl}#{tag}", PackageHubMode.Stable, out failureReason);
+		}
+
+		public static bool TryValidateUseLocal(
+			PackageHubPackageDefinition package,
+			string localRepositoryPath,
+			out string failureReason)
+		{
 			if (IsBusy)
 			{
 				failureReason = "[Package Hub] Another Package Manager operation is active.";
 				return false;
 			}
 
-			if (string.IsNullOrWhiteSpace(tag) || !tag.StartsWith("v", StringComparison.Ordinal))
+			if (!TryValidateLocalPackage(package, localRepositoryPath, out failureReason))
 			{
-				failureReason = "[Package Hub] Stable tag must use the 'v{version}' format.";
+				return false;
+			}
+
+			return TryValidateConsumerDependencyFiles(out failureReason);
+		}
+
+		public static bool TryValidateUseStable(
+			PackageHubPackageDefinition package,
+			string installTag,
+			out string failureReason)
+		{
+			if (IsBusy)
+			{
+				failureReason = "[Package Hub] Another Package Manager operation is active.";
+				return false;
+			}
+
+			if (!PackageHubConsumerProject.TryValidateInstallTag(installTag, out failureReason))
+			{
 				return false;
 			}
 
@@ -135,7 +195,7 @@ namespace AweDev.PackageHub.Editor
 				return false;
 			}
 
-			return TryStartAdd(package.Id, $"{package.GitUrl}#{tag}", PackageHubMode.Stable, out failureReason);
+			return TryValidateConsumerDependencyFiles(out failureReason);
 		}
 
 		private static bool TryStartAdd(
@@ -345,6 +405,19 @@ namespace AweDev.PackageHub.Editor
 		private static string NormalizeGitPath(string path)
 		{
 			return path.Replace('\\', '/').TrimStart('/');
+		}
+
+		private static string NormalizeGitUrl(string gitUrl)
+		{
+			if (string.IsNullOrWhiteSpace(gitUrl))
+			{
+				return string.Empty;
+			}
+
+			string normalized = gitUrl.Trim().TrimEnd('/');
+			return normalized.EndsWith(".git", StringComparison.OrdinalIgnoreCase)
+				? normalized.Substring(0, normalized.Length - 4)
+				: normalized;
 		}
 
 		[Serializable]

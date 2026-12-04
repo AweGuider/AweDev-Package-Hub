@@ -217,15 +217,57 @@ namespace AweDev.PackageHub.Editor
 
 			foreach (PackageHubPackageDefinition package in PackageHubCatalog.GetPackages(_settings))
 			{
-				PackageHubPackageState state = PackageHubOperationCoordinator.GetPackageState(package.Id);
-				bool requiresAttention = state.Mode == PackageHubMode.AttentionRequired || state.Mode == PackageHubMode.Unavailable;
+				PackageHubPackageState state = PackageHubOperationCoordinator.GetPackageState(package);
+				bool requiresAttention = RequiresAttention(package.Id, state);
 				_navigationEntries.Add(new NavigationEntry(
 					package.Id,
 					package.DisplayName,
-					GetModeLabel(state.Mode),
+					GetNavigationSummary(package.Id, state),
 					requiresAttention,
 					package));
 			}
+		}
+
+		private bool RequiresAttention(string packageId, PackageHubPackageState state)
+		{
+			if (state.Mode == PackageHubMode.AttentionRequired ||
+				state.Mode == PackageHubMode.EmbeddedCopy ||
+				state.Mode == PackageHubMode.Unavailable)
+			{
+				return true;
+			}
+
+			return state.Mode == PackageHubMode.LocalDevelopment &&
+				_gitStatuses.TryGetValue(packageId, out PackageHubGitStatus gitStatus) &&
+				(!gitStatus.IsClean || gitStatus.Ahead > 0 || gitStatus.Behind > 0);
+		}
+
+		private string GetNavigationSummary(string packageId, PackageHubPackageState state)
+		{
+			if (state.Mode == PackageHubMode.LocalDevelopment &&
+				_gitStatuses.TryGetValue(packageId, out PackageHubGitStatus gitStatus))
+			{
+				if (!gitStatus.IsClean)
+				{
+					return "Changes to review";
+				}
+
+				if (gitStatus.Behind > 0)
+				{
+					return $"Behind by {gitStatus.Behind}";
+				}
+
+				if (gitStatus.Ahead > 0)
+				{
+					return "Ready to push";
+				}
+
+				return "Local · up to date";
+			}
+
+			return state.Mode == PackageHubMode.Stable && !string.IsNullOrWhiteSpace(state.Version)
+				? $"Stable · {state.Version}"
+				: GetModeLabel(state.Mode);
 		}
 
 		private void BuildProjectUpdateEntry()
@@ -320,27 +362,193 @@ namespace AweDev.PackageHub.Editor
 
 		private void DrawPackageDetail(PackageHubPackageDefinition package)
 		{
-			PackageHubPackageState state = PackageHubOperationCoordinator.GetPackageState(package.Id);
+			PackageHubPackageState state = PackageHubOperationCoordinator.GetPackageState(package);
 			PackageHubRepositorySetting repositorySetting = PackageHubSettingsStore.GetOrCreateRepositorySetting(_settings, package.Id);
-			if (string.IsNullOrWhiteSpace(repositorySetting.StableTag))
+			if (string.IsNullOrWhiteSpace(repositorySetting.InstallTag))
 			{
-				repositorySetting.StableTag = package.StableTag;
+				repositorySetting.InstallTag = package.InstallTag;
 			}
 
 			_detailSubtitle.text = package.Id;
-			bool requiresAttention = state.Mode == PackageHubMode.AttentionRequired || state.Mode == PackageHubMode.Unavailable;
+			bool requiresAttention = state.Mode == PackageHubMode.AttentionRequired ||
+				state.Mode == PackageHubMode.EmbeddedCopy ||
+				state.Mode == PackageHubMode.Unavailable;
 			AddStatusCard(GetModeLabel(state.Mode), state.Message ?? "Package state is unavailable.", requiresAttention);
 
 			VisualElement packageCard = CreateCard("Package");
 			AddInfoRow(packageCard, "Source", state.Source.ToString());
 			AddInfoRow(packageCard, "Resolved version", string.IsNullOrWhiteSpace(state.Version) ? "Not available" : state.Version);
-			AddInfoRow(packageCard, "Install version", repositorySetting.StableTag ?? package.StableTag ?? "Not configured");
 			_detailContent.Add(packageCard);
 
-			VisualElement repositoryCard = CreateCard("Development repository");
-			AddInfoRow(repositoryCard, "Location", string.IsNullOrWhiteSpace(repositorySetting.LocalPath) ? "Not configured" : repositorySetting.LocalPath);
-			DrawGitSummary(repositoryCard, package.Id);
+			VisualElement repositoryCard = CreateCard("Package configuration");
+			TextField installVersionField = AddTextField(repositoryCard, "Install version", repositorySetting.InstallTag);
+			installVersionField.tooltip = "The version tag installed by Stable mode, for example v0.1.0.";
+			TextField releaseVersionField = AddTextField(repositoryCard, "Next release", repositorySetting.ReleaseVersion);
+			releaseVersionField.tooltip = "A separate version reserved for a future release. It does not change the installed version.";
+			TextField localPathField = null;
+			localPathField = AddPathField(repositoryCard, "Local repository", repositorySetting.LocalPath, () =>
+			{
+				string selectedPath = EditorUtility.OpenFolderPanel("Select package repository", repositorySetting.LocalPath, string.Empty);
+				if (!string.IsNullOrWhiteSpace(selectedPath))
+				{
+					localPathField.value = selectedPath;
+				}
+			});
+			Button saveButton = new Button(() => SavePackageConfiguration(
+				package,
+				repositorySetting,
+				installVersionField.value,
+				releaseVersionField.value,
+				localPathField.value))
+			{
+				text = "Save Settings"
+			};
+			saveButton.AddToClassList("package-hub-secondary-button");
+			repositoryCard.Add(saveButton);
 			_detailContent.Add(repositoryCard);
+
+			VisualElement repositoryStatusCard = CreateCard("Development status");
+			DrawGitSummary(repositoryStatusCard, package.Id);
+			_detailContent.Add(repositoryStatusCard);
+
+			DrawPackageActions(package, state, repositorySetting);
+		}
+
+		private void DrawPackageActions(
+			PackageHubPackageDefinition package,
+			PackageHubPackageState state,
+			PackageHubRepositorySetting repositorySetting)
+		{
+			PackageHubOperationCoordinator.TryValidateUseStable(
+				package,
+				repositorySetting.InstallTag,
+				out string stableFailure);
+			bool canUseStable = string.IsNullOrWhiteSpace(stableFailure);
+			PackageHubOperationCoordinator.TryValidateUseLocal(
+				package,
+				repositorySetting.LocalPath,
+				out string localFailure);
+			bool canUseLocal = string.IsNullOrWhiteSpace(localFailure);
+			_gitStatuses.TryGetValue(package.Id, out PackageHubGitStatus gitStatus);
+			PackageHubActionDecision decision = PackageHubActionPolicy.Resolve(state, gitStatus, canUseStable);
+
+			VisualElement actions = CreateCard("Available action");
+			if (decision.Action != PackageHubPrimaryAction.None)
+			{
+				Button primaryButton = new Button(() => ExecutePrimaryAction(decision.Action, package, repositorySetting))
+				{
+					text = decision.Label
+				};
+				primaryButton.AddToClassList("package-hub-primary-button");
+				actions.Add(primaryButton);
+			}
+			else
+			{
+				AddMutedText(actions, GetNoPrimaryActionMessage(state, gitStatus));
+			}
+
+			if (state.Mode == PackageHubMode.Stable && canUseLocal)
+			{
+				AddSecondaryAction(actions, "Use For Development", () => UseLocalDevelopment(package, repositorySetting));
+			}
+			else if (state.Mode == PackageHubMode.LocalDevelopment && canUseStable)
+			{
+				AddSecondaryAction(actions, "Return To Stable", () => UseStable(package, repositorySetting));
+			}
+			else if (state.Mode == PackageHubMode.NotInstalled && canUseLocal)
+			{
+				AddSecondaryAction(actions, "Use Local Development", () => UseLocalDevelopment(package, repositorySetting));
+			}
+
+			if (state.Mode == PackageHubMode.Stable && !canUseLocal)
+			{
+				AddMutedText(actions, GetShortFailure(localFailure));
+			}
+			else if ((state.Mode == PackageHubMode.NotInstalled || state.Mode == PackageHubMode.AttentionRequired) && !canUseStable)
+			{
+				AddMutedText(actions, GetShortFailure(stableFailure));
+			}
+
+			_detailContent.Add(actions);
+		}
+
+		private void ExecutePrimaryAction(
+			PackageHubPrimaryAction action,
+			PackageHubPackageDefinition package,
+			PackageHubRepositorySetting repositorySetting)
+		{
+			switch (action)
+			{
+				case PackageHubPrimaryAction.InstallStable:
+				case PackageHubPrimaryAction.RepairStable:
+					UseStable(package, repositorySetting);
+					break;
+				case PackageHubPrimaryAction.ReviewChanges:
+					PackageHubCommitWindow.OpenPackage(repositorySetting.LocalPath, package.DisplayName);
+					break;
+				case PackageHubPrimaryAction.Push:
+					PushChanges(repositorySetting.LocalPath);
+					break;
+			}
+		}
+
+		private void UseLocalDevelopment(
+			PackageHubPackageDefinition package,
+			PackageHubRepositorySetting repositorySetting)
+		{
+			if (!PackageHubOperationCoordinator.TryUseLocal(package, repositorySetting.LocalPath, out string failureReason))
+			{
+				SetTransientMessage(failureReason);
+				return;
+			}
+
+			RefreshAll(false);
+		}
+
+		private void UseStable(
+			PackageHubPackageDefinition package,
+			PackageHubRepositorySetting repositorySetting)
+		{
+			if (!PackageHubOperationCoordinator.TryUseStable(package, repositorySetting.InstallTag, out string failureReason))
+			{
+				SetTransientMessage(failureReason);
+				return;
+			}
+
+			RefreshAll(false);
+		}
+
+		private void PushChanges(string repositoryPath)
+		{
+			PackageHubCommandResult result = PackageHubGitClient.Push(repositoryPath);
+			SetTransientMessage(result.IsSuccessful ? "Package changes were pushed." : result.CombinedOutput);
+			RefreshAll(false);
+		}
+
+		private void SavePackageConfiguration(
+			PackageHubPackageDefinition package,
+			PackageHubRepositorySetting repositorySetting,
+			string installTag,
+			string releaseVersion,
+			string localPath)
+		{
+			if (!PackageHubConsumerProject.TryValidateInstallTag(installTag, out string failureReason))
+			{
+				SetTransientMessage(failureReason);
+				return;
+			}
+
+			repositorySetting.InstallTag = installTag.Trim();
+			repositorySetting.ReleaseVersion = releaseVersion?.Trim();
+			repositorySetting.LocalPath = localPath?.Trim();
+			if (!PackageHubSettingsStore.TrySave(_settings, out failureReason))
+			{
+				SetTransientMessage(failureReason);
+				return;
+			}
+
+			SetTransientMessage($"Saved settings for {package.DisplayName}.");
+			RefreshAll(false);
 		}
 
 		private void DrawGitSummary(VisualElement card, string packageId)
@@ -397,6 +605,52 @@ namespace AweDev.PackageHub.Editor
 			row.Add(labelElement);
 			row.Add(valueElement);
 			parent.Add(row);
+		}
+
+		private static TextField AddTextField(VisualElement parent, string label, string value)
+		{
+			TextField field = new TextField(label)
+			{
+				value = value ?? string.Empty
+			};
+			field.AddToClassList("package-hub-field");
+			parent.Add(field);
+			return field;
+		}
+
+		private static TextField AddPathField(
+			VisualElement parent,
+			string label,
+			string value,
+			Action browse)
+		{
+			VisualElement row = new VisualElement();
+			row.AddToClassList("package-hub-path-field-row");
+			TextField field = new TextField(label)
+			{
+				value = value ?? string.Empty
+			};
+			field.AddToClassList("package-hub-field");
+			field.AddToClassList("package-hub-path-field");
+			Button browseButton = new Button(browse)
+			{
+				text = "Browse"
+			};
+			browseButton.AddToClassList("package-hub-browse-button");
+			row.Add(field);
+			row.Add(browseButton);
+			parent.Add(row);
+			return field;
+		}
+
+		private static void AddSecondaryAction(VisualElement parent, string label, Action action)
+		{
+			Button button = new Button(action)
+			{
+				text = label
+			};
+			button.AddToClassList("package-hub-secondary-button");
+			parent.Add(button);
 		}
 
 		private static void AddMutedText(VisualElement parent, string text)
@@ -497,6 +751,8 @@ namespace AweDev.PackageHub.Editor
 					return "Stable";
 				case PackageHubMode.LocalDevelopment:
 					return "Local development";
+				case PackageHubMode.EmbeddedCopy:
+					return "Copied into project";
 				case PackageHubMode.Resolving:
 					return "Resolving";
 				case PackageHubMode.Unavailable:
@@ -504,6 +760,40 @@ namespace AweDev.PackageHub.Editor
 				default:
 					return "Needs attention";
 			}
+		}
+
+		private static string GetNoPrimaryActionMessage(
+			PackageHubPackageState state,
+			PackageHubGitStatus gitStatus)
+		{
+			if (state.Mode == PackageHubMode.Stable)
+			{
+				return "Stable is installed. No action is required.";
+			}
+
+			if (state.Mode == PackageHubMode.LocalDevelopment && gitStatus != null && gitStatus.IsClean && gitStatus.Ahead == 0)
+			{
+				return "Local development is clean and fully pushed.";
+			}
+
+			if (state.Mode == PackageHubMode.EmbeddedCopy)
+			{
+				return "Guided conversion will be available from this state.";
+			}
+
+			if (state.Mode == PackageHubMode.Resolving)
+			{
+				return "Wait for Package Manager to finish resolving the dependency.";
+			}
+
+			return "Resolve the configuration issue shown above before continuing.";
+		}
+
+		private static string GetShortFailure(string failureReason)
+		{
+			return string.IsNullOrWhiteSpace(failureReason)
+				? "This action is not currently available."
+				: failureReason.Replace("[Package Hub] ", string.Empty);
 		}
 
 		private static string GetProjectUpdateSummary(int changedFileCount)

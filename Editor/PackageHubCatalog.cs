@@ -15,7 +15,7 @@ namespace AweDev.PackageHub.Editor
 				GitUrl = "https://github.com/AweGuider/AweDev-Audio.git",
 				DevelopmentBranch = "dev",
 				ReleaseBranch = "main",
-				StableTag = "v0.1.0",
+				InstallTag = "v0.1.0",
 				SupportedUnityVersions = new[] { "2022.3", "6000" },
 				IsBuiltIn = true
 			},
@@ -26,7 +26,7 @@ namespace AweDev.PackageHub.Editor
 				GitUrl = "https://github.com/AweGuider/AweDev-Level-Sequence.git",
 				DevelopmentBranch = "dev",
 				ReleaseBranch = "main",
-				StableTag = "v0.1.3",
+				InstallTag = "v0.1.3",
 				SupportedUnityVersions = new[] { "2022.3", "6000" },
 				IsBuiltIn = true
 			}

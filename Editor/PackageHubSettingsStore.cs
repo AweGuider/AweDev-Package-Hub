@@ -7,7 +7,7 @@ namespace AweDev.PackageHub.Editor
 {
 	internal static class PackageHubSettingsStore
 	{
-		private const int CurrentVersion = 1;
+		private const int CurrentVersion = 2;
 		private const string RelativeSettingsPath = "UserSettings/AweDev/PackageHubSettings.json";
 
 		public static string SettingsPath => Path.GetFullPath(Path.Combine(GetProjectRoot(), RelativeSettingsPath));
@@ -31,15 +31,28 @@ namespace AweDev.PackageHub.Editor
 					return false;
 				}
 
-				PackageHubSettingsData loaded = JsonUtility.FromJson<PackageHubSettingsData>(json);
-				if (loaded == null || loaded.Version != CurrentVersion)
+				SettingsVersionData versionData = JsonUtility.FromJson<SettingsVersionData>(json);
+				if (versionData == null || versionData.Version < 1 || versionData.Version > CurrentVersion)
 				{
 					failureReason = $"[Package Hub] Unsupported settings version in '{SettingsPath}'.";
 					return false;
 				}
 
+				if (versionData.Version == 1)
+				{
+					json = json.Replace("\"StableTag\"", "\"InstallTag\"");
+				}
+
+				PackageHubSettingsData loaded = JsonUtility.FromJson<PackageHubSettingsData>(json);
+				if (loaded == null)
+				{
+					failureReason = $"[Package Hub] Settings could not be parsed from '{SettingsPath}'.";
+					return false;
+				}
+
 				loaded.Repositories ??= new System.Collections.Generic.List<PackageHubRepositorySetting>();
 				loaded.CustomPackages ??= new System.Collections.Generic.List<PackageHubPackageDefinition>();
+				loaded.Version = CurrentVersion;
 				settings = loaded;
 				return true;
 			}
@@ -107,6 +120,12 @@ namespace AweDev.PackageHub.Editor
 		private static string GetProjectRoot()
 		{
 			return Directory.GetParent(Application.dataPath)?.FullName ?? Application.dataPath;
+		}
+
+		[Serializable]
+		private sealed class SettingsVersionData
+		{
+			public int Version = 0;
 		}
 	}
 }

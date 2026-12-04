@@ -10,6 +10,7 @@ namespace AweDev.PackageHub.Editor
 		NotInstalled,
 		Stable,
 		LocalDevelopment,
+		EmbeddedCopy,
 		Resolving,
 		AttentionRequired,
 		Unavailable
@@ -23,7 +24,7 @@ namespace AweDev.PackageHub.Editor
 		public string GitUrl;
 		public string DevelopmentBranch = "dev";
 		public string ReleaseBranch = "main";
-		public string StableTag;
+		public string InstallTag;
 		public string[] SupportedUnityVersions = Array.Empty<string>();
 		public bool IsBuiltIn;
 	}
@@ -33,7 +34,8 @@ namespace AweDev.PackageHub.Editor
 	{
 		public string PackageId;
 		public string LocalPath;
-		public string StableTag;
+		public string InstallTag;
+		public string ReleaseVersion;
 	}
 
 	[Serializable]
@@ -49,6 +51,7 @@ namespace AweDev.PackageHub.Editor
 		public PackageHubMode Mode;
 		public PackageSource Source;
 		public string Version;
+		public string DependencyIdentifier;
 		public string ResolvedPath;
 		public string Message;
 	}
