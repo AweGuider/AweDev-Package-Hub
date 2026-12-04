@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<ui:UXML xmlns:ui="UnityEngine.UIElements">
+    <ui:VisualElement class="package-hub-root">
+        <ui:VisualElement class="package-hub-toolbar">
+            <ui:Button name="refresh-button" text="Refresh" class="package-hub-toolbar-button" />
+            <ui:VisualElement class="package-hub-toolbar-spacer" />
+            <ui:Button name="operation-log-button" text="Operation Log" class="package-hub-toolbar-button package-hub-toolbar-button--secondary" />
+            <ui:Button name="settings-button" text="Settings" class="package-hub-toolbar-button package-hub-toolbar-button--secondary" />
+        </ui:VisualElement>
+        <ui:Label name="global-message" class="package-hub-global-message" />
+        <ui:TwoPaneSplitView fixed-pane-index="0" fixed-pane-initial-dimension="240" orientation="Horizontal" class="package-hub-split-view">
+            <ui:VisualElement class="package-hub-sidebar">
+                <ui:Label text="Packages" class="package-hub-sidebar-title" />
+                <ui:ListView name="navigation-list" class="package-hub-navigation-list" />
+            </ui:VisualElement>
+            <ui:ScrollView class="package-hub-detail-scroll">
+                <ui:VisualElement class="package-hub-detail-header">
+                    <ui:Label name="detail-title" text="Package Hub" class="package-hub-detail-title" />
+                    <ui:Label name="detail-subtitle" class="package-hub-detail-subtitle" />
+                </ui:VisualElement>
+                <ui:VisualElement name="detail-content" class="package-hub-detail-content" />
+            </ui:ScrollView>
+        </ui:TwoPaneSplitView>
+    </ui:VisualElement>
+</ui:UXML>
