@@ -223,6 +223,139 @@
     margin-top: 4px;
 }
 
+.package-hub-review {
+    min-height: 430px;
+    flex-grow: 1;
+}
+
+.package-hub-review-header {
+    min-height: 46px;
+    flex-direction: row;
+    align-items: center;
+    padding-bottom: 10px;
+}
+
+.package-hub-review-back {
+    width: 72px;
+    margin-right: 10px;
+}
+
+.package-hub-review-heading {
+    flex-grow: 1;
+    min-width: 0;
+}
+
+.package-hub-review-title {
+    font-size: 15px;
+    -unity-font-style: bold;
+}
+
+.package-hub-review-context {
+    margin-top: 2px;
+    font-size: 10px;
+    opacity: 0.65;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.package-hub-review-message {
+    margin-bottom: 8px;
+    padding: 8px 10px;
+    white-space: normal;
+    background-color: rgba(64, 128, 192, 0.12);
+    border-left-width: 3px;
+    border-left-color: rgb(64, 128, 192);
+}
+
+.package-hub-review-message--error {
+    background-color: rgba(192, 96, 64, 0.12);
+    border-left-color: rgb(210, 96, 72);
+}
+
+.package-hub-review-split {
+    min-height: 300px;
+    flex-grow: 1;
+    border-width: 1px;
+    border-color: rgba(128, 128, 128, 0.28);
+}
+
+.package-hub-review-files,
+.package-hub-review-diff {
+    min-width: 0;
+    padding: 10px;
+}
+
+.package-hub-review-files {
+    border-right-width: 1px;
+    border-right-color: rgba(128, 128, 128, 0.22);
+}
+
+.package-hub-review-section-title {
+    margin-bottom: 7px;
+    -unity-font-style: bold;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.package-hub-review-file-scroll,
+.package-hub-review-diff-text {
+    flex-grow: 1;
+}
+
+.package-hub-review-group {
+    margin-bottom: 5px;
+}
+
+.package-hub-review-file-row {
+    min-height: 24px;
+    flex-direction: row;
+    align-items: center;
+}
+
+.package-hub-review-toggle {
+    width: 20px;
+    min-width: 20px;
+}
+
+.package-hub-review-included {
+    width: 52px;
+    min-width: 52px;
+    font-size: 9px;
+    opacity: 0.7;
+}
+
+.package-hub-review-file-button {
+    flex-grow: 1;
+    min-width: 0;
+    height: 22px;
+    margin-left: 2px;
+    -unity-text-align: middle-left;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    background-color: rgba(0, 0, 0, 0);
+    border-width: 0;
+}
+
+.package-hub-review-diff-text .unity-text-input {
+    white-space: normal;
+}
+
+.package-hub-review-commit {
+    padding-top: 10px;
+}
+
+.package-hub-review-commit-message {
+    margin-bottom: 6px;
+}
+
+.package-hub-review-commit-message > .unity-base-field__label {
+    width: 110px;
+    min-width: 110px;
+}
+
 .package-hub-muted-text {
     white-space: normal;
     opacity: 0.68;

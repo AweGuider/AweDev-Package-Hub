@@ -43,7 +43,9 @@ namespace AweDev.PackageHub.Editor
 				return false;
 			}
 
-			PackageHubCommandResult result = RunGit(repositoryRoot, new[] { "status", "--porcelain=v1", "--branch" });
+			PackageHubCommandResult result = RunGit(
+				repositoryRoot,
+				new[] { "status", "--porcelain=v1", "--branch", "--untracked-files=all" });
 			if (!result.IsSuccessful)
 			{
 				failureReason = $"[Package Hub] Could not read Git status for '{repositoryRoot}': {result.CombinedOutput}";
@@ -106,9 +108,17 @@ namespace AweDev.PackageHub.Editor
 					try
 					{
 						FileInfo fileInfo = new FileInfo(fullPath);
-						result.StandardOutput = fileInfo.Length > MaximumInlineDiffBytes
-							? $"File is too large for inline review ({fileInfo.Length} bytes). Open it in an external diff tool."
-							: File.ReadAllText(fullPath);
+						if (fileInfo.Length > MaximumInlineDiffBytes)
+						{
+							result.StandardOutput = $"File is too large for inline review ({fileInfo.Length} bytes). Open it in an external diff tool.";
+						}
+						else
+						{
+							byte[] bytes = File.ReadAllBytes(fullPath);
+							result.StandardOutput = Array.IndexOf(bytes, (byte)0) >= 0
+								? "Binary file cannot be shown as a text diff."
+								: Encoding.UTF8.GetString(bytes);
+						}
 					}
 					catch (Exception exception)
 					{
@@ -190,6 +200,16 @@ namespace AweDev.PackageHub.Editor
 			}
 
 			return RunGit(repositoryRoot, new[] { "log", "--format=%h %s", "@{upstream}..HEAD" });
+		}
+
+		public static PackageHubCommandResult GetHeadSummary(string repositoryPath)
+		{
+			if (!TryGetRepositoryRoot(repositoryPath, out string repositoryRoot, out string failureReason))
+			{
+				return Failure(failureReason);
+			}
+
+			return RunGit(repositoryRoot, new[] { "log", "-1", "--format=%h %s" });
 		}
 
 		public static bool TryBuildReleaseDryRun(

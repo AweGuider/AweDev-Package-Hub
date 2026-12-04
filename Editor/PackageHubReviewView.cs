@@ -1,0 +1,309 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+
+using UnityEditor;
+using UnityEngine.UIElements;
+
+namespace AweDev.PackageHub.Editor
+{
+	internal sealed class PackageHubReviewView : VisualElement
+	{
+		private readonly HashSet<string> _allowedPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+		private readonly List<PackageHubGitFile> _files = new List<PackageHubGitFile>();
+		private readonly Action _onBack;
+		private readonly Action _onRepositoryChanged;
+		private readonly string _repositoryRoot;
+		private readonly HashSet<string> _selectedPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+		private readonly Button _commitButton;
+		private readonly TextField _commitMessage;
+		private readonly Label _contextLabel;
+		private readonly TextField _diff;
+		private readonly Label _diffTitle;
+		private readonly VisualElement _fileGroups;
+		private readonly Label _selectionLabel;
+		private readonly Label _statusMessage;
+
+		private bool _hasBlockedStagedPaths;
+
+		public PackageHubReviewView(
+			string repositoryPath,
+			string title,
+			IEnumerable<string> allowedPaths,
+			Action onBack,
+			Action onRepositoryChanged)
+		{
+			_onBack = onBack;
+			_onRepositoryChanged = onRepositoryChanged;
+			if (allowedPaths != null)
+			{
+				foreach (string allowedPath in allowedPaths)
+				{
+					_allowedPaths.Add(allowedPath);
+				}
+			}
+
+			AddToClassList("package-hub-review");
+			VisualElement header = new VisualElement();
+			header.AddToClassList("package-hub-review-header");
+			Button backButton = new Button(_onBack) { text = "‹ Back" };
+			backButton.AddToClassList("package-hub-review-back");
+			header.Add(backButton);
+			VisualElement heading = new VisualElement();
+			heading.AddToClassList("package-hub-review-heading");
+			Label titleLabel = new Label(title);
+			titleLabel.AddToClassList("package-hub-review-title");
+			_contextLabel = new Label();
+			_contextLabel.AddToClassList("package-hub-review-context");
+			heading.Add(titleLabel);
+			heading.Add(_contextLabel);
+			header.Add(heading);
+			Button refreshButton = new Button(Refresh) { text = "Refresh" };
+			refreshButton.AddToClassList("package-hub-secondary-button");
+			header.Add(refreshButton);
+			Add(header);
+
+			_statusMessage = new Label();
+			_statusMessage.AddToClassList("package-hub-review-message");
+			Add(_statusMessage);
+
+			TwoPaneSplitView splitView = new TwoPaneSplitView(0, 270f, TwoPaneSplitViewOrientation.Horizontal);
+			splitView.AddToClassList("package-hub-review-split");
+			VisualElement filesPane = new VisualElement();
+			filesPane.AddToClassList("package-hub-review-files");
+			_selectionLabel = new Label();
+			_selectionLabel.AddToClassList("package-hub-review-section-title");
+			filesPane.Add(_selectionLabel);
+			ScrollView fileScroll = new ScrollView();
+			fileScroll.AddToClassList("package-hub-review-file-scroll");
+			_fileGroups = new VisualElement();
+			fileScroll.Add(_fileGroups);
+			filesPane.Add(fileScroll);
+			splitView.Add(filesPane);
+
+			VisualElement diffPane = new VisualElement();
+			diffPane.AddToClassList("package-hub-review-diff");
+			_diffTitle = new Label("Select a file to inspect");
+			_diffTitle.AddToClassList("package-hub-review-section-title");
+			diffPane.Add(_diffTitle);
+			_diff = new TextField
+			{
+				multiline = true,
+				isReadOnly = true
+			};
+			_diff.AddToClassList("package-hub-review-diff-text");
+			diffPane.Add(_diff);
+			splitView.Add(diffPane);
+			Add(splitView);
+
+			VisualElement commitArea = new VisualElement();
+			commitArea.AddToClassList("package-hub-review-commit");
+			_commitMessage = new TextField("Commit message");
+			_commitMessage.AddToClassList("package-hub-review-commit-message");
+			_commitMessage.RegisterValueChangedCallback(_ => UpdateCommitState());
+			commitArea.Add(_commitMessage);
+			_commitButton = new Button(Commit) { text = "Commit Selected Files" };
+			_commitButton.AddToClassList("package-hub-primary-button");
+			commitArea.Add(_commitButton);
+			Add(commitArea);
+
+			if (!PackageHubGitClient.TryGetRepositoryRoot(repositoryPath, out _repositoryRoot, out string failureReason))
+			{
+				SetMessage(failureReason, true);
+				_commitButton.SetEnabled(false);
+				return;
+			}
+
+			Refresh();
+		}
+
+		public void RefreshState()
+		{
+			Refresh();
+		}
+
+		private void Refresh()
+		{
+			_files.Clear();
+			_hasBlockedStagedPaths = false;
+			SetMessage(null, false);
+			if (!PackageHubGitClient.TryGetStatus(_repositoryRoot, out PackageHubGitStatus status, out string failureReason))
+			{
+				SetMessage(failureReason, true);
+				DrawFileGroups();
+				UpdateCommitState();
+				return;
+			}
+
+			_contextLabel.text = string.IsNullOrWhiteSpace(status.Upstream)
+				? $"{_repositoryRoot}  ·  {status.Branch}"
+				: $"{_repositoryRoot}  ·  {status.Branch} → {status.Upstream}";
+			IEnumerable<PackageHubGitFile> visibleFiles = status.Files;
+			if (_allowedPaths.Count > 0)
+			{
+				string[] blockedStagedPaths = status.Files
+					.Where(file => file.IsStaged && !_allowedPaths.Contains(file.Path))
+					.Select(file => file.Path)
+					.ToArray();
+				if (blockedStagedPaths.Length > 0)
+				{
+					_hasBlockedStagedPaths = true;
+					SetMessage(
+						"Commit is blocked because unrelated staged files would be included:\n" +
+						string.Join("\n", blockedStagedPaths),
+						true);
+				}
+
+				visibleFiles = visibleFiles.Where(file => _allowedPaths.Contains(file.Path));
+			}
+
+			_files.AddRange(visibleFiles);
+			_selectedPaths.RemoveWhere(path => _files.All(file =>
+				!string.Equals(file.Path, path, StringComparison.OrdinalIgnoreCase)));
+			DrawFileGroups();
+			if (_files.Count == 0 && !_hasBlockedStagedPaths)
+			{
+				SetMessage(_allowedPaths.Count > 0
+					? "No consumer dependency changes are pending."
+					: "Repository is clean.", false);
+			}
+
+			UpdateCommitState();
+		}
+
+		private void DrawFileGroups()
+		{
+			_fileGroups.Clear();
+			PackageHubGitFile[] staged = _files.Where(file => file.IsStaged).ToArray();
+			PackageHubGitFile[] unstaged = _files.Where(file =>
+				file.WorkTreeStatus != " " && file.WorkTreeStatus != "?").ToArray();
+			PackageHubGitFile[] untracked = _files.Where(file =>
+				file.IndexStatus == "?" && file.WorkTreeStatus == "?").ToArray();
+			DrawGroup("Staged", staged, true, true);
+			DrawGroup("Unstaged", unstaged, false, false);
+			DrawGroup("Untracked", untracked, false, false);
+			_selectionLabel.text = $"Changed files  ·  {_selectedPaths.Count} selected";
+		}
+
+		private void DrawGroup(
+			string title,
+			IReadOnlyList<PackageHubGitFile> files,
+			bool stagedDiff,
+			bool alreadyIncluded)
+		{
+			if (files.Count == 0)
+			{
+				return;
+			}
+
+			Foldout group = new Foldout
+			{
+				text = $"{title} ({files.Count})",
+				value = true
+			};
+			group.AddToClassList("package-hub-review-group");
+			foreach (PackageHubGitFile file in files)
+			{
+				VisualElement row = new VisualElement();
+				row.AddToClassList("package-hub-review-file-row");
+				if (alreadyIncluded)
+				{
+					Label included = new Label("Included");
+					included.AddToClassList("package-hub-review-included");
+					row.Add(included);
+				}
+				else
+				{
+					Toggle selection = new Toggle
+					{
+						value = _selectedPaths.Contains(file.Path)
+					};
+					selection.AddToClassList("package-hub-review-toggle");
+					selection.RegisterValueChangedCallback(change =>
+					{
+						if (change.newValue)
+						{
+							_selectedPaths.Add(file.Path);
+						}
+						else
+						{
+							_selectedPaths.Remove(file.Path);
+						}
+
+						_selectionLabel.text = $"Changed files  ·  {_selectedPaths.Count} selected";
+						UpdateCommitState();
+					});
+					row.Add(selection);
+				}
+
+				Button fileButton = new Button(() => SelectFile(file, stagedDiff))
+				{
+					text = file.Path
+				};
+				fileButton.tooltip = file.Path;
+				fileButton.AddToClassList("package-hub-review-file-button");
+				row.Add(fileButton);
+				group.Add(row);
+			}
+
+			_fileGroups.Add(group);
+		}
+
+		private void SelectFile(PackageHubGitFile file, bool staged)
+		{
+			_diffTitle.text = file.Path;
+			PackageHubCommandResult result = PackageHubGitClient.GetDiff(_repositoryRoot, file.Path, staged);
+			_diff.value = result.IsSuccessful ? result.StandardOutput : result.CombinedOutput;
+		}
+
+		private void Commit()
+		{
+			string selectedSummary = _selectedPaths.Count == 0
+				? "No additional paths will be staged. Existing staged changes will be committed."
+				: string.Join("\n", _selectedPaths.OrderBy(path => path, StringComparer.Ordinal));
+			if (!EditorUtility.DisplayDialog(
+				"Confirm package commit",
+				$"Repository:\n{_repositoryRoot}\n\nPaths:\n{selectedSummary}\n\nMessage:\n{_commitMessage.value}",
+				"Commit",
+				"Cancel"))
+			{
+				return;
+			}
+
+			PackageHubCommandResult result = PackageHubGitClient.CommitSelected(
+				_repositoryRoot,
+				_selectedPaths.OrderBy(path => path, StringComparer.Ordinal).ToArray(),
+				_commitMessage.value);
+			string resultMessage = result.CombinedOutput;
+			if (result.IsSuccessful)
+			{
+				PackageHubCommandResult head = PackageHubGitClient.GetHeadSummary(_repositoryRoot);
+				resultMessage = head.IsSuccessful ? $"Committed {head.StandardOutput.Trim()}" : resultMessage;
+				_commitMessage.value = string.Empty;
+				_selectedPaths.Clear();
+			}
+
+			Refresh();
+			SetMessage(resultMessage, !result.IsSuccessful);
+			_onRepositoryChanged?.Invoke();
+		}
+
+		private void UpdateCommitState()
+		{
+			bool hasExistingStagedChanges = _files.Any(file => file.IsStaged);
+			_commitButton.SetEnabled(
+				!_hasBlockedStagedPaths &&
+				!string.IsNullOrWhiteSpace(_commitMessage.value) &&
+				(_selectedPaths.Count > 0 || hasExistingStagedChanges));
+		}
+
+		private void SetMessage(string message, bool isError)
+		{
+			_statusMessage.text = message ?? string.Empty;
+			_statusMessage.EnableInClassList("package-hub-review-message--error", isError);
+			_statusMessage.style.display = string.IsNullOrWhiteSpace(message)
+				? DisplayStyle.None
+				: DisplayStyle.Flex;
+		}
+	}
+}

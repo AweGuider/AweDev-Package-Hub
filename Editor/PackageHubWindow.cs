@@ -33,6 +33,7 @@ namespace AweDev.PackageHub.Editor
 		private Button _settingsButton;
 		private Button _operationLogButton;
 		private Button _refreshButton;
+		private PackageHubReviewView _reviewView;
 
 		[MenuItem("Window/AweDev/Package Hub")]
 		public static void Open()
@@ -58,7 +59,15 @@ namespace AweDev.PackageHub.Editor
 		{
 			if (_navigationList != null)
 			{
-				RefreshAll(false);
+				if (_reviewView != null)
+				{
+					_reviewView.RefreshState();
+					RefreshNavigationState();
+				}
+				else
+				{
+					RefreshAll(false);
+				}
 			}
 		}
 
@@ -86,7 +95,7 @@ namespace AweDev.PackageHub.Editor
 			_settingsButton = rootVisualElement.Q<Button>("settings-button");
 
 			ConfigureNavigation();
-			_refreshButton.clicked += () => RefreshAll(false);
+			_refreshButton.clicked += RefreshCurrentView;
 			_operationLogButton.clicked += RevealOperationLog;
 			_settingsButton.clicked += RevealSettings;
 
@@ -101,6 +110,18 @@ namespace AweDev.PackageHub.Editor
 			_navigationList.makeItem = MakeNavigationItem;
 			_navigationList.bindItem = BindNavigationItem;
 			_navigationList.selectionChanged += HandleNavigationSelectionChanged;
+		}
+
+		private void RefreshCurrentView()
+		{
+			if (_reviewView != null)
+			{
+				_reviewView.RefreshState();
+				RefreshNavigationState();
+				return;
+			}
+
+			RefreshAll(false);
 		}
 
 		private static VisualElement MakeNavigationItem()
@@ -323,6 +344,7 @@ namespace AweDev.PackageHub.Editor
 
 		private void DrawDetail(NavigationEntry entry)
 		{
+			_reviewView = null;
 			_detailContent.Clear();
 			_detailTitle.text = entry.DisplayName;
 			if (entry.IsProjectUpdate)
@@ -358,6 +380,15 @@ namespace AweDev.PackageHub.Editor
 			}
 
 			_detailContent.Add(card);
+			if (entry.ChangedPaths.Count > 0 && string.IsNullOrWhiteSpace(entry.FailureReason))
+			{
+				Button reviewButton = new Button(OpenConsumerReview)
+				{
+					text = "Review Project Update"
+				};
+				reviewButton.AddToClassList("package-hub-primary-button");
+				_detailContent.Add(reviewButton);
+			}
 		}
 
 		private void DrawPackageDetail(PackageHubPackageDefinition package)
@@ -484,12 +515,82 @@ namespace AweDev.PackageHub.Editor
 					UseStable(package, repositorySetting);
 					break;
 				case PackageHubPrimaryAction.ReviewChanges:
-					PackageHubCommitWindow.OpenPackage(repositorySetting.LocalPath, package.DisplayName);
+					OpenPackageReview(package, repositorySetting);
 					break;
 				case PackageHubPrimaryAction.Push:
 					PushChanges(repositorySetting.LocalPath);
 					break;
 			}
+		}
+
+		private void OpenPackageReview(
+			PackageHubPackageDefinition package,
+			PackageHubRepositorySetting repositorySetting)
+		{
+			OpenReview(
+				repositorySetting.LocalPath,
+				$"{package.DisplayName} changes",
+				null,
+				package.DisplayName,
+				package.Id);
+		}
+
+		private void OpenConsumerReview()
+		{
+			string projectRoot = PackageHubConsumerProject.ProjectRoot;
+			if (!PackageHubGitClient.TryGetRepositoryRoot(projectRoot, out string repositoryRoot, out string failureReason))
+			{
+				SetTransientMessage(failureReason);
+				return;
+			}
+
+			string projectRelativePath = GetRelativePath(repositoryRoot, projectRoot);
+			string[] allowedPaths =
+			{
+				NormalizeGitPath(Path.Combine(projectRelativePath, "Packages/manifest.json")),
+				NormalizeGitPath(Path.Combine(projectRelativePath, "Packages/packages-lock.json"))
+			};
+			OpenReview(
+				repositoryRoot,
+				"Consumer dependency changes",
+				allowedPaths,
+				"Project Update",
+				ProjectUpdateEntryId);
+		}
+
+		private void OpenReview(
+			string repositoryPath,
+			string reviewTitle,
+			IEnumerable<string> allowedPaths,
+			string contextTitle,
+			string contextId)
+		{
+			SessionState.SetString(LastSelectionKey, contextId);
+			_detailTitle.text = "Review & Commit";
+			_detailSubtitle.text = contextTitle;
+			_detailContent.Clear();
+			_reviewView = new PackageHubReviewView(
+				repositoryPath,
+				reviewTitle,
+				allowedPaths,
+				CloseReview,
+				RefreshNavigationState);
+			_detailContent.Add(_reviewView);
+		}
+
+		private void CloseReview()
+		{
+			_reviewView = null;
+			RefreshAll(false);
+		}
+
+		private void RefreshNavigationState()
+		{
+			LoadSettings();
+			RefreshGitStates();
+			BuildNavigationEntries();
+			_navigationList.Rebuild();
+			UpdateGlobalMessage();
 		}
 
 		private void UseLocalDevelopment(
