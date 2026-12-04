@@ -393,6 +393,66 @@
     white-space: nowrap;
 }
 
+.package-hub-release {
+    min-height: 500px;
+    flex-grow: 1;
+}
+
+.package-hub-release-presets {
+    flex-direction: row;
+    margin-bottom: 8px;
+}
+
+.package-hub-release-presets > .package-hub-secondary-button {
+    margin-right: 6px;
+}
+
+.package-hub-release-check,
+.package-hub-release-validation {
+    min-height: 42px;
+    flex-direction: row;
+    align-items: flex-start;
+    padding-top: 5px;
+    padding-bottom: 5px;
+    border-bottom-width: 1px;
+    border-bottom-color: rgba(128, 128, 128, 0.16);
+}
+
+.package-hub-release-check-text {
+    flex-grow: 1;
+    min-width: 0;
+}
+
+.package-hub-release-check-title {
+    -unity-font-style: bold;
+}
+
+.package-hub-release-check--passed,
+.package-hub-release-check--failed {
+    width: 22px;
+    min-width: 22px;
+    font-size: 15px;
+}
+
+.package-hub-release-check--passed {
+    color: rgb(96, 170, 104);
+}
+
+.package-hub-release-check--failed {
+    color: rgb(235, 166, 52);
+}
+
+.package-hub-release-validation > .unity-toggle {
+    width: 92px;
+    min-width: 92px;
+    margin-left: 10px;
+}
+
+.package-hub-release-plan-step {
+    margin-bottom: 5px;
+    white-space: normal;
+}
+
 .package-hub-path-row {
     min-height: 24px;
     padding: 4px 8px;

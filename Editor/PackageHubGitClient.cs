@@ -447,6 +447,153 @@ namespace AweDev.PackageHub.Editor
 			return RunGit(repositoryRoot, new[] { "log", "-1", "--format=%h %s" });
 		}
 
+		public static bool TryBuildReleasePlan(
+			PackageHubPackageDefinition package,
+			string repositoryPath,
+			string requestedVersion,
+			out PackageHubReleasePlan plan,
+			out string failureReason)
+		{
+			plan = null;
+			if (package == null)
+			{
+				failureReason = "[Package Hub] Package definition is missing.";
+				return false;
+			}
+
+			if (!TryGetRepositoryRoot(repositoryPath, out string repositoryRoot, out failureReason))
+			{
+				return false;
+			}
+
+			if (!PackageHubReleaseVersion.TryNormalize(requestedVersion, out string releaseVersion, out failureReason))
+			{
+				failureReason = $"[Package Hub] {failureReason}";
+				return false;
+			}
+
+			if (!TryGetStatus(repositoryRoot, out PackageHubGitStatus status, out failureReason))
+			{
+				return false;
+			}
+
+			bool manifestRead = PackageHubReleaseVersion.TryReadManifest(
+				repositoryRoot,
+				out string manifestPackageId,
+				out string currentVersion,
+				out string manifestFailure);
+			bool releaseVersionIsNewer = false;
+			string versionComparisonFailure = manifestFailure;
+			bool releaseVersionCompared = manifestRead && PackageHubReleaseVersion.TryIsNewerThan(
+				currentVersion,
+				releaseVersion,
+				out releaseVersionIsNewer,
+				out versionComparisonFailure);
+			plan = new PackageHubReleasePlan
+			{
+				RepositoryRoot = repositoryRoot,
+				CurrentVersion = currentVersion,
+				ReleaseVersion = releaseVersion,
+				Tag = $"v{releaseVersion}"
+			};
+			AddReleaseCheck(
+				plan,
+				manifestRead && manifestPackageId == package.Id,
+				"Package identity",
+				manifestRead
+					? $"Manifest package ID is '{manifestPackageId}', expected '{package.Id}'."
+					: manifestFailure);
+			AddReleaseCheck(
+				plan,
+				releaseVersionCompared && releaseVersionIsNewer,
+				"Release version",
+				!releaseVersionCompared
+					? versionComparisonFailure ?? manifestFailure
+					: $"Release version {releaseVersion} must be newer than {currentVersion}.");
+			AddReleaseCheck(plan, status.IsClean, "Clean repository", status.IsClean ? "No uncommitted changes." : "Commit or discard repository changes first.");
+			AddReleaseCheck(
+				plan,
+				status.Branch == package.DevelopmentBranch,
+				"Development branch",
+				$"Current branch is '{status.Branch}', expected '{package.DevelopmentBranch}'.");
+
+			bool developmentBranchExists = RunGit(
+				repositoryRoot,
+				new[] { "show-ref", "--verify", "--quiet", $"refs/heads/{package.DevelopmentBranch}" }).ExitCode == 0;
+			bool releaseBranchExists = RunGit(
+				repositoryRoot,
+				new[] { "show-ref", "--verify", "--quiet", $"refs/heads/{package.ReleaseBranch}" }).ExitCode == 0;
+			AddReleaseCheck(
+				plan,
+				developmentBranchExists && releaseBranchExists,
+				"Required branches",
+				$"Expected local branches '{package.DevelopmentBranch}' and '{package.ReleaseBranch}'.");
+
+			PackageHubCommandResult mergeState = RunGit(repositoryRoot, new[] { "rev-parse", "-q", "--verify", "MERGE_HEAD" });
+			bool hasRebaseState = GitStateDirectoryExists(repositoryRoot, "rebase-merge") ||
+				GitStateDirectoryExists(repositoryRoot, "rebase-apply");
+			AddReleaseCheck(
+				plan,
+				mergeState.ExitCode != 0 && !hasRebaseState,
+				"Merge and rebase state",
+				"Finish or abort the active merge or rebase outside the Hub.");
+
+			bool hasUpstream = !string.IsNullOrWhiteSpace(status.Upstream);
+			if (hasUpstream)
+			{
+				int separatorIndex = status.Upstream.IndexOf('/');
+				if (separatorIndex > 0)
+				{
+					plan.RemoteName = status.Upstream.Substring(0, separatorIndex);
+				}
+			}
+
+			AddReleaseCheck(
+				plan,
+				hasUpstream && status.Behind == 0 && status.Ahead == 0,
+				"Development upstream",
+				hasUpstream
+					? $"'{status.Branch}' is ahead {status.Ahead} and behind {status.Behind} relative to '{status.Upstream}'."
+					: $"'{status.Branch}' has no configured upstream.");
+
+			PackageHubCommandResult fastForwardCheck = RunGit(
+				repositoryRoot,
+				new[] { "merge-base", "--is-ancestor", package.ReleaseBranch, package.DevelopmentBranch });
+			AddReleaseCheck(
+				plan,
+				fastForwardCheck.IsSuccessful,
+				"Fast-forward release branch",
+				$"'{package.ReleaseBranch}' must be an ancestor of '{package.DevelopmentBranch}'.");
+
+			PackageHubCommandResult localTagCheck = RunGit(
+				repositoryRoot,
+				new[] { "show-ref", "--verify", "--quiet", $"refs/tags/{plan.Tag}" });
+			AddReleaseCheck(
+				plan,
+				localTagCheck.ExitCode == 1,
+				"Local tag",
+				localTagCheck.ExitCode == 0 ? $"Tag '{plan.Tag}' already exists locally." : $"Could not verify local tag '{plan.Tag}'.");
+
+			bool remoteTagAvailable = false;
+			string remoteTagDetail = "The development branch has no valid upstream remote.";
+			if (!string.IsNullOrWhiteSpace(plan.RemoteName))
+			{
+				PackageHubCommandResult remoteTagCheck = RunGit(
+					repositoryRoot,
+					new[] { "ls-remote", "--exit-code", "--tags", plan.RemoteName, $"refs/tags/{plan.Tag}" });
+				remoteTagAvailable = remoteTagCheck.ExitCode == 2;
+				remoteTagDetail = remoteTagCheck.ExitCode == 0
+					? $"Tag '{plan.Tag}' already exists on '{plan.RemoteName}'."
+					: remoteTagCheck.ExitCode == 2
+						? $"Tag '{plan.Tag}' is available on '{plan.RemoteName}'."
+						: $"Could not verify '{plan.Tag}' on '{plan.RemoteName}': {remoteTagCheck.CombinedOutput}";
+			}
+
+			AddReleaseCheck(plan, remoteTagAvailable, "Remote tag", remoteTagDetail);
+			failureReason = null;
+			return true;
+		}
+
 		public static bool TryBuildReleaseDryRun(
 			PackageHubPackageDefinition package,
 			string repositoryPath,
@@ -686,6 +833,52 @@ namespace AweDev.PackageHub.Editor
 		{
 			builder.AppendLine($"{(passed ? "PASS" : "FAIL")}: {(passed ? successMessage : failureMessage)}");
 			isValid &= passed;
+		}
+
+		private static void AddReleaseCheck(
+			PackageHubReleasePlan plan,
+			bool passed,
+			string label,
+			string detail)
+		{
+			plan.Checks.Add(new PackageHubReleaseCheck
+			{
+				Label = label,
+				Passed = passed,
+				Detail = passed ? GetPassedReleaseDetail(label, plan) : detail
+			});
+		}
+
+		private static string GetPassedReleaseDetail(string label, PackageHubReleasePlan plan)
+		{
+			switch (label)
+			{
+				case "Package identity":
+					return "Manifest identity matches the selected package.";
+				case "Release version":
+					return $"Version will change from {plan.CurrentVersion} to {plan.ReleaseVersion}.";
+				case "Local tag":
+					return $"Tag '{plan.Tag}' is available locally.";
+				default:
+					return "Ready.";
+			}
+		}
+
+		private static bool GitStateDirectoryExists(string repositoryRoot, string stateName)
+		{
+			PackageHubCommandResult pathResult = RunGit(repositoryRoot, new[] { "rev-parse", "--git-path", stateName });
+			if (!pathResult.IsSuccessful || string.IsNullOrWhiteSpace(pathResult.StandardOutput))
+			{
+				return false;
+			}
+
+			string path = pathResult.StandardOutput.Trim();
+			if (!Path.IsPathRooted(path))
+			{
+				path = Path.Combine(repositoryRoot, path);
+			}
+
+			return Directory.Exists(Path.GetFullPath(path));
 		}
 
 		private static PackageHubCommandResult Failure(string message)

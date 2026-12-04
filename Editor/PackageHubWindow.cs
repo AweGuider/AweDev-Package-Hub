@@ -35,6 +35,7 @@ namespace AweDev.PackageHub.Editor
 		private Button _refreshButton;
 		private PackageHubEmbeddedConversionView _conversionView;
 		private PackageHubPushView _pushView;
+		private PackageHubReleaseView _releaseView;
 		private PackageHubReviewView _reviewView;
 
 		[MenuItem("Window/AweDev/Package Hub")]
@@ -61,7 +62,12 @@ namespace AweDev.PackageHub.Editor
 		{
 			if (_navigationList != null)
 			{
-				if (_pushView != null)
+				if (_releaseView != null)
+				{
+					_releaseView.RefreshState();
+					RefreshNavigationState();
+				}
+				else if (_pushView != null)
 				{
 					_pushView.RefreshState();
 					RefreshNavigationState();
@@ -126,6 +132,13 @@ namespace AweDev.PackageHub.Editor
 
 		private void RefreshCurrentView()
 		{
+			if (_releaseView != null)
+			{
+				_releaseView.RefreshState();
+				RefreshNavigationState();
+				return;
+			}
+
 			if (_pushView != null)
 			{
 				_pushView.RefreshState();
@@ -382,6 +395,7 @@ namespace AweDev.PackageHub.Editor
 		{
 			_conversionView = null;
 			_pushView = null;
+			_releaseView = null;
 			_reviewView = null;
 			_detailContent.Clear();
 			_detailTitle.text = entry.DisplayName;
@@ -475,8 +489,6 @@ namespace AweDev.PackageHub.Editor
 			VisualElement repositoryCard = CreateCard("Package configuration");
 			TextField installVersionField = AddTextField(repositoryCard, "Install version", repositorySetting.InstallTag);
 			installVersionField.tooltip = "The version tag installed by Stable mode, for example v0.1.0.";
-			TextField releaseVersionField = AddTextField(repositoryCard, "Next release", repositorySetting.ReleaseVersion);
-			releaseVersionField.tooltip = "A separate version reserved for a future release. It does not change the installed version.";
 			TextField localPathField = null;
 			localPathField = AddPathField(repositoryCard, "Local repository", repositorySetting.LocalPath, () =>
 			{
@@ -490,7 +502,6 @@ namespace AweDev.PackageHub.Editor
 				package,
 				repositorySetting,
 				installVersionField.value,
-				releaseVersionField.value,
 				localPathField.value))
 			{
 				text = "Save Settings"
@@ -551,6 +562,11 @@ namespace AweDev.PackageHub.Editor
 			{
 				AddSecondaryAction(actions, "Use Local Development", () => UseLocalDevelopment(package, repositorySetting));
 			}
+			else if (state.Mode == PackageHubMode.LocalDevelopment &&
+				gitStatus != null && gitStatus.IsClean && gitStatus.Ahead == 0 && gitStatus.Behind == 0)
+			{
+				AddSecondaryAction(actions, "Prepare Release", () => OpenRelease(package, repositorySetting));
+			}
 
 			if (state.Mode == PackageHubMode.Stable && !canUseLocal)
 			{
@@ -600,6 +616,7 @@ namespace AweDev.PackageHub.Editor
 			_detailSubtitle.text = package.DisplayName;
 			_detailContent.Clear();
 			_pushView = null;
+			_releaseView = null;
 			_reviewView = null;
 			_conversionView = new PackageHubEmbeddedConversionView(
 				package,
@@ -675,6 +692,7 @@ namespace AweDev.PackageHub.Editor
 			SessionState.SetString(LastSelectionKey, contextId);
 			_conversionView = null;
 			_pushView = null;
+			_releaseView = null;
 			_detailTitle.text = "Review & Commit";
 			_detailSubtitle.text = contextTitle;
 			_detailContent.Clear();
@@ -762,6 +780,7 @@ namespace AweDev.PackageHub.Editor
 		{
 			SessionState.SetString(LastSelectionKey, package.Id);
 			_conversionView = null;
+			_releaseView = null;
 			_reviewView = null;
 			_detailTitle.text = "Push Changes";
 			_detailSubtitle.text = package.DisplayName;
@@ -794,11 +813,51 @@ namespace AweDev.PackageHub.Editor
 			SetTransientMessage(message);
 		}
 
+		private void OpenRelease(
+			PackageHubPackageDefinition package,
+			PackageHubRepositorySetting repositorySetting)
+		{
+			SessionState.SetString(LastSelectionKey, package.Id);
+			_conversionView = null;
+			_pushView = null;
+			_reviewView = null;
+			_detailTitle.text = "Prepare Release";
+			_detailSubtitle.text = package.DisplayName;
+			_detailContent.Clear();
+			_releaseView = new PackageHubReleaseView(
+				package,
+				repositorySetting.LocalPath,
+				repositorySetting.ReleaseVersion,
+				CloseRelease,
+				version => SaveReleaseVersion(package, repositorySetting, version));
+			_detailContent.Add(_releaseView);
+		}
+
+		private void CloseRelease()
+		{
+			_releaseView = null;
+			RefreshAll(false);
+		}
+
+		private void SaveReleaseVersion(
+			PackageHubPackageDefinition package,
+			PackageHubRepositorySetting repositorySetting,
+			string releaseVersion)
+		{
+			repositorySetting.ReleaseVersion = releaseVersion;
+			if (!PackageHubSettingsStore.TrySave(_settings, out string failureReason))
+			{
+				SetTransientMessage(failureReason);
+				return;
+			}
+
+			SetTransientMessage($"Saved {package.DisplayName} release version {releaseVersion}.");
+		}
+
 		private void SavePackageConfiguration(
 			PackageHubPackageDefinition package,
 			PackageHubRepositorySetting repositorySetting,
 			string installTag,
-			string releaseVersion,
 			string localPath)
 		{
 			if (!PackageHubConsumerProject.TryValidateInstallTag(installTag, out string failureReason))
@@ -808,7 +867,6 @@ namespace AweDev.PackageHub.Editor
 			}
 
 			repositorySetting.InstallTag = installTag.Trim();
-			repositorySetting.ReleaseVersion = releaseVersion?.Trim();
 			repositorySetting.LocalPath = localPath?.Trim();
 			if (!PackageHubSettingsStore.TrySave(_settings, out failureReason))
 			{
