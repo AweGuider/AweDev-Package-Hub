@@ -12,7 +12,10 @@ namespace AweDev.PackageHub.Editor
 		private readonly HashSet<string> _allowedPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 		private readonly List<PackageHubGitFile> _files = new List<PackageHubGitFile>();
 		private readonly Action _onBack;
-		private readonly Action _onRepositoryChanged;
+		private readonly Action<bool> _onRepositoryChanged;
+		private readonly Func<IReadOnlyList<string>, string, PackageHubCommandResult> _commit;
+		private readonly Func<string, bool, PackageHubCommandResult> _getDiff;
+		private readonly string _fixedBlockReason;
 		private readonly string _repositoryRoot;
 		private readonly HashSet<string> _selectedPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 		private readonly Button _commitButton;
@@ -31,10 +34,16 @@ namespace AweDev.PackageHub.Editor
 			string title,
 			IEnumerable<string> allowedPaths,
 			Action onBack,
-			Action onRepositoryChanged)
+			Action<bool> onRepositoryChanged,
+			Func<string, bool, PackageHubCommandResult> getDiff = null,
+			Func<IReadOnlyList<string>, string, PackageHubCommandResult> commit = null,
+			string fixedBlockReason = null)
 		{
 			_onBack = onBack;
 			_onRepositoryChanged = onRepositoryChanged;
+			_getDiff = getDiff;
+			_commit = commit;
+			_fixedBlockReason = fixedBlockReason;
 			if (allowedPaths != null)
 			{
 				foreach (string allowedPath in allowedPaths)
@@ -125,8 +134,8 @@ namespace AweDev.PackageHub.Editor
 		private void Refresh()
 		{
 			_files.Clear();
-			_hasBlockedStagedPaths = false;
-			SetMessage(null, false);
+			_hasBlockedStagedPaths = !string.IsNullOrWhiteSpace(_fixedBlockReason);
+			SetMessage(_fixedBlockReason, _hasBlockedStagedPaths);
 			if (!PackageHubGitClient.TryGetStatus(_repositoryRoot, out PackageHubGitStatus status, out string failureReason))
 			{
 				SetMessage(failureReason, true);
@@ -252,7 +261,9 @@ namespace AweDev.PackageHub.Editor
 		private void SelectFile(PackageHubGitFile file, bool staged)
 		{
 			_diffTitle.text = file.Path;
-			PackageHubCommandResult result = PackageHubGitClient.GetDiff(_repositoryRoot, file.Path, staged);
+			PackageHubCommandResult result = _getDiff != null
+				? _getDiff(file.Path, staged)
+				: PackageHubGitClient.GetDiff(_repositoryRoot, file.Path, staged);
 			_diff.value = result.IsSuccessful ? result.StandardOutput : result.CombinedOutput;
 		}
 
@@ -270,10 +281,10 @@ namespace AweDev.PackageHub.Editor
 				return;
 			}
 
-			PackageHubCommandResult result = PackageHubGitClient.CommitSelected(
-				_repositoryRoot,
-				_selectedPaths.OrderBy(path => path, StringComparer.Ordinal).ToArray(),
-				_commitMessage.value);
+			string[] selectedPaths = _selectedPaths.OrderBy(path => path, StringComparer.Ordinal).ToArray();
+			PackageHubCommandResult result = _commit != null
+				? _commit(selectedPaths, _commitMessage.value)
+				: PackageHubGitClient.CommitSelected(_repositoryRoot, selectedPaths, _commitMessage.value);
 			string resultMessage = result.CombinedOutput;
 			if (result.IsSuccessful)
 			{
@@ -285,12 +296,12 @@ namespace AweDev.PackageHub.Editor
 
 			Refresh();
 			SetMessage(resultMessage, !result.IsSuccessful);
-			_onRepositoryChanged?.Invoke();
+			_onRepositoryChanged?.Invoke(result.IsSuccessful);
 		}
 
 		private void UpdateCommitState()
 		{
-			bool hasExistingStagedChanges = _files.Any(file => file.IsStaged);
+			bool hasExistingStagedChanges = _commit == null && _files.Any(file => file.IsStaged);
 			_commitButton.SetEnabled(
 				!_hasBlockedStagedPaths &&
 				!string.IsNullOrWhiteSpace(_commitMessage.value) &&

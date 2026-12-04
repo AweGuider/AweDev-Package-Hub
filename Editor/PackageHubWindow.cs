@@ -293,13 +293,21 @@ namespace AweDev.PackageHub.Editor
 
 		private void BuildProjectUpdateEntry()
 		{
-			bool inspected = TryGetConsumerDependencyChanges(out IReadOnlyList<string> changedPaths, out string failureReason);
-			bool requiresAttention = !inspected || changedPaths.Count > 0;
+			bool inspected = TryBuildConsumerChangePlan(out PackageHubConsumerChangePlan plan, out string failureReason);
+			IReadOnlyList<string> changedPaths = inspected
+				? plan.ChangedPaths.OrderBy(path => path, StringComparer.Ordinal).ToArray()
+				: Array.Empty<string>();
+			string projectUpdateFailure = inspected && changedPaths.Count == 0
+				? plan.CommitBlockReason
+				: failureReason;
+			bool requiresAttention = !inspected || changedPaths.Count > 0 || !string.IsNullOrWhiteSpace(projectUpdateFailure);
 			string summary = !inspected
 				? "Unavailable"
-				: changedPaths.Count > 0
-					? $"{changedPaths.Count} pending"
-					: "Clean";
+				: !string.IsNullOrWhiteSpace(projectUpdateFailure)
+					? "Staged changes blocked"
+					: changedPaths.Count > 0
+						? $"{changedPaths.Count} pending"
+						: "Clean";
 			_navigationEntries.Add(new NavigationEntry(
 				ProjectUpdateEntryId,
 				"Project Update",
@@ -307,7 +315,9 @@ namespace AweDev.PackageHub.Editor
 				requiresAttention,
 				null,
 				changedPaths,
-				failureReason));
+				projectUpdateFailure,
+				inspected ? plan.IgnoredPackageIds : Array.Empty<string>(),
+				inspected ? plan.ChangedPackageIds : Array.Empty<string>()));
 		}
 
 		private int ResolveSelectionIndex(bool selectInitialEntry)
@@ -364,7 +374,10 @@ namespace AweDev.PackageHub.Editor
 				: entry.ChangedPaths.Count > 0
 					? "Pending review"
 					: "Up to date";
-			AddStatusCard(state, entry.FailureReason ?? GetProjectUpdateSummary(entry.ChangedPaths.Count), entry.RequiresAttention);
+			AddStatusCard(
+				state,
+				entry.FailureReason ?? GetProjectUpdateSummary(entry.ChangedPaths.Count, entry.IgnoredPackageIds.Count),
+				entry.RequiresAttention);
 
 			VisualElement card = CreateCard("Dependency files");
 			if (entry.ChangedPaths.Count == 0)
@@ -380,6 +393,26 @@ namespace AweDev.PackageHub.Editor
 			}
 
 			_detailContent.Add(card);
+			if (entry.ChangedPackageIds.Count > 0)
+			{
+				VisualElement packageCard = CreateCard("Package changes included");
+				foreach (string packageId in entry.ChangedPackageIds)
+				{
+					AddPathRow(packageCard, packageId);
+				}
+				_detailContent.Add(packageCard);
+			}
+
+			if (entry.IgnoredPackageIds.Count > 0)
+			{
+				VisualElement excludedCard = CreateCard("Temporary local dependencies excluded");
+				foreach (string packageId in entry.IgnoredPackageIds)
+				{
+					AddPathRow(excludedCard, packageId);
+				}
+				_detailContent.Add(excludedCard);
+			}
+
 			if (entry.ChangedPaths.Count > 0 && string.IsNullOrWhiteSpace(entry.FailureReason))
 			{
 				Button reviewButton = new Button(OpenConsumerReview)
@@ -537,25 +570,29 @@ namespace AweDev.PackageHub.Editor
 
 		private void OpenConsumerReview()
 		{
-			string projectRoot = PackageHubConsumerProject.ProjectRoot;
-			if (!PackageHubGitClient.TryGetRepositoryRoot(projectRoot, out string repositoryRoot, out string failureReason))
+			if (!TryBuildConsumerChangePlan(out PackageHubConsumerChangePlan plan, out string failureReason))
 			{
 				SetTransientMessage(failureReason);
 				return;
 			}
 
-			string projectRelativePath = GetRelativePath(repositoryRoot, projectRoot);
-			string[] allowedPaths =
+			if (plan.ChangedPaths.Count == 0)
 			{
-				NormalizeGitPath(Path.Combine(projectRelativePath, "Packages/manifest.json")),
-				NormalizeGitPath(Path.Combine(projectRelativePath, "Packages/packages-lock.json"))
-			};
+				RefreshAll(false);
+				SetTransientMessage("Only temporary local dependency state is pending. Package Hub will not commit it.");
+				return;
+			}
+
 			OpenReview(
-				repositoryRoot,
+				plan.RepositoryRoot,
 				"Consumer dependency changes",
-				allowedPaths,
+				plan.ChangedPaths,
 				"Project Update",
-				ProjectUpdateEntryId);
+				ProjectUpdateEntryId,
+				plan.GetDiff,
+				plan.Commit,
+				plan.CommitBlockReason,
+				HandleConsumerReviewChanged);
 		}
 
 		private void OpenReview(
@@ -563,7 +600,11 @@ namespace AweDev.PackageHub.Editor
 			string reviewTitle,
 			IEnumerable<string> allowedPaths,
 			string contextTitle,
-			string contextId)
+			string contextId,
+			Func<string, bool, PackageHubCommandResult> getDiff = null,
+			Func<IReadOnlyList<string>, string, PackageHubCommandResult> commit = null,
+			string fixedBlockReason = null,
+			Action<bool> onRepositoryChanged = null)
 		{
 			SessionState.SetString(LastSelectionKey, contextId);
 			_detailTitle.text = "Review & Commit";
@@ -574,8 +615,36 @@ namespace AweDev.PackageHub.Editor
 				reviewTitle,
 				allowedPaths,
 				CloseReview,
-				RefreshNavigationState);
+				onRepositoryChanged ?? (_ => RefreshNavigationState()),
+				getDiff,
+				commit,
+				fixedBlockReason);
 			_detailContent.Add(_reviewView);
+		}
+
+		private void HandleConsumerReviewChanged(bool succeeded)
+		{
+			if (succeeded)
+			{
+				string resultMessage = "Consumer dependency update committed.";
+				if (PackageHubGitClient.TryGetRepositoryRoot(
+					PackageHubConsumerProject.ProjectRoot,
+					out string repositoryRoot,
+					out _))
+				{
+					PackageHubCommandResult head = PackageHubGitClient.GetHeadSummary(repositoryRoot);
+					if (head.IsSuccessful)
+					{
+						resultMessage = $"Committed {head.StandardOutput.Trim()}";
+					}
+				}
+
+				OpenConsumerReview();
+				SetTransientMessage(resultMessage);
+				return;
+			}
+
+			RefreshNavigationState();
 		}
 
 		private void CloseReview()
@@ -775,31 +844,31 @@ namespace AweDev.PackageHub.Editor
 			_detailContent.Clear();
 		}
 
-		private bool TryGetConsumerDependencyChanges(out IReadOnlyList<string> changedPaths, out string failureReason)
+		private bool TryBuildConsumerChangePlan(
+			out PackageHubConsumerChangePlan plan,
+			out string failureReason)
 		{
-			changedPaths = Array.Empty<string>();
-			string projectRoot = Directory.GetParent(Application.dataPath)?.FullName ?? Application.dataPath;
-			if (!PackageHubGitClient.TryGetRepositoryRoot(projectRoot, out string repositoryRoot, out failureReason))
+			plan = null;
+			List<string> ignoredIds = new List<string>();
+			if (PackageHubConsumerProject.TryGetDependencyIdentifier(
+				"com.awedev.package-hub",
+				out string hubIdentifier,
+				out _) &&
+				hubIdentifier != null &&
+				hubIdentifier.StartsWith("file:", StringComparison.OrdinalIgnoreCase))
+			{
+				ignoredIds.Add("com.awedev.package-hub");
+			}
+
+			if (!PackageHubConsumerStateStore.TryGetManagedLocalIds(
+				out IReadOnlyList<string> managedLocalIds,
+				out failureReason))
 			{
 				return false;
 			}
 
-			if (!PackageHubGitClient.TryGetStatus(repositoryRoot, out PackageHubGitStatus status, out failureReason))
-			{
-				return false;
-			}
-
-			string projectRelativePath = GetRelativePath(repositoryRoot, projectRoot);
-			string manifestPath = NormalizeGitPath(Path.Combine(projectRelativePath, "Packages/manifest.json"));
-			string lockPath = NormalizeGitPath(Path.Combine(projectRelativePath, "Packages/packages-lock.json"));
-			changedPaths = status.Files
-				.Where(file =>
-					string.Equals(file.Path, manifestPath, StringComparison.OrdinalIgnoreCase) ||
-					string.Equals(file.Path, lockPath, StringComparison.OrdinalIgnoreCase))
-				.Select(file => file.Path)
-				.ToArray();
-			failureReason = null;
-			return true;
+			ignoredIds.AddRange(managedLocalIds);
+			return PackageHubConsumerChangePlanner.TryBuild(ignoredIds, out plan, out failureReason);
 		}
 
 		private void RevealSettings()
@@ -897,23 +966,16 @@ namespace AweDev.PackageHub.Editor
 				: failureReason.Replace("[Package Hub] ", string.Empty);
 		}
 
-		private static string GetProjectUpdateSummary(int changedFileCount)
+		private static string GetProjectUpdateSummary(int changedFileCount, int ignoredPackageCount)
 		{
+			if (changedFileCount == 0 && ignoredPackageCount > 0)
+			{
+				return $"Only {ignoredPackageCount} temporary local dependenc{(ignoredPackageCount == 1 ? "y is" : "ies are")} pending. Package Hub will not commit {(ignoredPackageCount == 1 ? "it" : "them")}.";
+			}
+
 			return changedFileCount == 0
 				? "The consumer project has no pending package dependency changes."
 				: $"{changedFileCount} consumer dependency file{(changedFileCount == 1 ? string.Empty : "s")} changed.";
-		}
-
-		private static string GetRelativePath(string basePath, string targetPath)
-		{
-			Uri baseUri = new Uri(basePath.TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar);
-			Uri targetUri = new Uri(targetPath.TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar);
-			return Uri.UnescapeDataString(baseUri.MakeRelativeUri(targetUri).ToString()).TrimEnd('/');
-		}
-
-		private static string NormalizeGitPath(string path)
-		{
-			return path.Replace('\\', '/').TrimStart('/');
 		}
 
 		private sealed class NavigationEntry
@@ -925,7 +987,9 @@ namespace AweDev.PackageHub.Editor
 				bool requiresAttention,
 				PackageHubPackageDefinition package,
 				IReadOnlyList<string> changedPaths = null,
-				string failureReason = null)
+				string failureReason = null,
+				IReadOnlyList<string> ignoredPackageIds = null,
+				IReadOnlyList<string> changedPackageIds = null)
 			{
 				Id = id;
 				DisplayName = displayName;
@@ -934,6 +998,8 @@ namespace AweDev.PackageHub.Editor
 				Package = package;
 				ChangedPaths = changedPaths ?? Array.Empty<string>();
 				FailureReason = failureReason;
+				IgnoredPackageIds = ignoredPackageIds ?? Array.Empty<string>();
+				ChangedPackageIds = changedPackageIds ?? Array.Empty<string>();
 			}
 
 			public string Id { get; }
@@ -943,6 +1009,8 @@ namespace AweDev.PackageHub.Editor
 			public PackageHubPackageDefinition Package { get; }
 			public IReadOnlyList<string> ChangedPaths { get; }
 			public string FailureReason { get; }
+			public IReadOnlyList<string> IgnoredPackageIds { get; }
+			public IReadOnlyList<string> ChangedPackageIds { get; }
 			public bool IsProjectUpdate => Package == null;
 		}
 	}

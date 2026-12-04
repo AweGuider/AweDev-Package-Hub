@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 
@@ -132,8 +133,21 @@ namespace AweDev.PackageHub.Editor
 				return false;
 			}
 
+			if (!PackageHubConsumerProject.TryGetDependencyIdentifier(
+				package.Id,
+				out string previousIdentifier,
+				out failureReason))
+			{
+				return false;
+			}
+
 			string identifier = $"file:{Path.GetFullPath(localRepositoryPath).Replace('\\', '/')}";
-			return TryStartAdd(package.Id, identifier, PackageHubMode.LocalDevelopment, out failureReason);
+			return TryStartAdd(
+				package.Id,
+				identifier,
+				PackageHubMode.LocalDevelopment,
+				previousIdentifier,
+				out failureReason);
 		}
 
 		public static bool TryUseStable(
@@ -146,7 +160,12 @@ namespace AweDev.PackageHub.Editor
 				return false;
 			}
 
-			return TryStartAdd(package.Id, $"{package.GitUrl}#{tag}", PackageHubMode.Stable, out failureReason);
+			return TryStartAdd(
+				package.Id,
+				$"{package.GitUrl}#{tag}",
+				PackageHubMode.Stable,
+				null,
+				out failureReason);
 		}
 
 		public static bool TryValidateUseLocal(
@@ -165,7 +184,12 @@ namespace AweDev.PackageHub.Editor
 				return false;
 			}
 
-			return TryValidateConsumerDependencyFiles(out failureReason);
+			if (!TryGetBaseIgnoredConsumerIds(out List<string> ignoredIds, out failureReason))
+			{
+				return false;
+			}
+
+			return TryValidateConsumerDependencyFiles(ignoredIds, out failureReason);
 		}
 
 		public static bool TryValidateUseStable(
@@ -190,18 +214,34 @@ namespace AweDev.PackageHub.Editor
 				return false;
 			}
 
-			if (!TryValidateConsumerDependencyFiles(out failureReason))
+			if (!TryGetBaseIgnoredConsumerIds(out List<string> ignoredIds, out failureReason))
 			{
 				return false;
 			}
 
-			return TryValidateConsumerDependencyFiles(out failureReason);
+			if (!PackageHubConsumerStateStore.TryGetManagedLocal(
+				package.Id,
+				out PackageHubManagedLocalDependency managedLocal,
+				out failureReason))
+			{
+				return false;
+			}
+
+			if (managedLocal != null &&
+				PackageHubConsumerProject.TryGetDependencyIdentifier(package.Id, out string currentIdentifier, out _) &&
+				string.Equals(currentIdentifier, managedLocal.LocalIdentifier, StringComparison.OrdinalIgnoreCase))
+			{
+				ignoredIds.Add(package.Id);
+			}
+
+			return TryValidateConsumerDependencyFiles(ignoredIds, out failureReason);
 		}
 
 		private static bool TryStartAdd(
 			string packageId,
 			string identifier,
 			PackageHubMode expectedMode,
+			string previousIdentifier,
 			out string failureReason)
 		{
 			try
@@ -211,6 +251,7 @@ namespace AweDev.PackageHub.Editor
 					Version = 1,
 					PackageId = packageId,
 					Identifier = identifier,
+					PreviousIdentifier = previousIdentifier,
 					ExpectedMode = expectedMode.ToString(),
 					StartedUtc = DateTime.UtcNow.ToString("O")
 				};
@@ -237,6 +278,7 @@ namespace AweDev.PackageHub.Editor
 				if (_addRequest.Status == StatusCode.Success)
 				{
 					LastMessage = $"Resolved '{_operation.PackageId}' as {_operation.ExpectedMode}.";
+					UpdateManagedConsumerState(_operation);
 					PackageHubOperationLog.Append("package switch completed", _operation.PackageId, 0, LastMessage);
 				}
 				else
@@ -260,6 +302,10 @@ namespace AweDev.PackageHub.Editor
 					LastMessage = state.Mode.ToString() == _operation.ExpectedMode
 						? $"Recovered completed operation for '{_operation.PackageId}'."
 						: $"[Package Hub] Interrupted operation for '{_operation.PackageId}' requires attention. Current mode: {state.Mode}.";
+					if (state.Mode.ToString() == _operation.ExpectedMode)
+					{
+						UpdateManagedConsumerState(_operation);
+					}
 				}
 				else
 				{
@@ -313,29 +359,87 @@ namespace AweDev.PackageHub.Editor
 			return true;
 		}
 
-		private static bool TryValidateConsumerDependencyFiles(out string failureReason)
+		private static bool TryValidateConsumerDependencyFiles(
+			IEnumerable<string> ignoredPackageIds,
+			out string failureReason)
 		{
-			string projectRoot = Directory.GetParent(Application.dataPath)?.FullName ?? Application.dataPath;
-			if (!PackageHubGitClient.TryGetRepositoryRoot(projectRoot, out string repositoryRoot, out failureReason))
+			if (!PackageHubConsumerChangePlanner.TryBuild(
+				ignoredPackageIds,
+				out PackageHubConsumerChangePlan plan,
+				out failureReason))
 			{
 				return false;
 			}
 
-			if (!PackageHubGitClient.TryGetStatus(repositoryRoot, out PackageHubGitStatus status, out failureReason))
+			if (!string.IsNullOrWhiteSpace(plan.CommitBlockReason))
 			{
+				failureReason = $"[Package Hub] {plan.CommitBlockReason}";
 				return false;
 			}
 
-			string projectRelativePath = GetRelativePath(repositoryRoot, projectRoot);
-			string manifestPath = NormalizeGitPath(Path.Combine(projectRelativePath, "Packages/manifest.json"));
-			string lockPath = NormalizeGitPath(Path.Combine(projectRelativePath, "Packages/packages-lock.json"));
-			if (status.Files.Any(file => file.Path == manifestPath || file.Path == lockPath))
+			if (plan.ChangedPaths.Count > 0)
 			{
-				failureReason = "[Package Hub] Consumer dependency files already have uncommitted changes. Review or commit them before switching package modes.";
+				failureReason = "[Package Hub] Consumer dependency files contain unrelated changes. Review or commit them before switching package modes.";
 				return false;
 			}
 
+			failureReason = null;
 			return true;
+		}
+
+		private static bool TryGetBaseIgnoredConsumerIds(
+			out List<string> ignoredIds,
+			out string failureReason)
+		{
+			ignoredIds = new List<string>();
+			if (PackageHubConsumerProject.TryGetDependencyIdentifier(
+				"com.awedev.package-hub",
+				out string hubIdentifier,
+				out _) &&
+				hubIdentifier != null &&
+				hubIdentifier.StartsWith("file:", StringComparison.OrdinalIgnoreCase))
+			{
+				ignoredIds.Add("com.awedev.package-hub");
+			}
+
+			if (!PackageHubConsumerStateStore.TryGetManagedLocalIds(
+				out IReadOnlyList<string> managedLocalIds,
+				out failureReason))
+			{
+				return false;
+			}
+
+			ignoredIds.AddRange(managedLocalIds);
+			failureReason = null;
+			return true;
+		}
+
+		private static void UpdateManagedConsumerState(PackageHubOperationState operation)
+		{
+			bool saved;
+			string failureReason;
+			if (operation.ExpectedMode == PackageHubMode.LocalDevelopment.ToString())
+			{
+				saved = PackageHubConsumerStateStore.TryRecordLocal(
+					operation.PackageId,
+					operation.PreviousIdentifier,
+					operation.Identifier,
+					out failureReason);
+			}
+			else if (operation.ExpectedMode == PackageHubMode.Stable.ToString())
+			{
+				saved = PackageHubConsumerStateStore.TryRemove(operation.PackageId, out failureReason);
+			}
+			else
+			{
+				return;
+			}
+
+			if (!saved)
+			{
+				LastMessage = failureReason;
+				PackageHubOperationLog.Append("consumer state update failed", operation.PackageId, 1, failureReason);
+			}
 		}
 
 		private static void TryBeginRecovery()
@@ -395,18 +499,6 @@ namespace AweDev.PackageHub.Editor
 			return Path.GetFullPath(Path.Combine(projectRoot, OperationStateRelativePath));
 		}
 
-		private static string GetRelativePath(string basePath, string targetPath)
-		{
-			Uri baseUri = new Uri(basePath.TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar);
-			Uri targetUri = new Uri(targetPath.TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar);
-			return Uri.UnescapeDataString(baseUri.MakeRelativeUri(targetUri).ToString()).TrimEnd('/');
-		}
-
-		private static string NormalizeGitPath(string path)
-		{
-			return path.Replace('\\', '/').TrimStart('/');
-		}
-
 		private static string NormalizeGitUrl(string gitUrl)
 		{
 			if (string.IsNullOrWhiteSpace(gitUrl))
@@ -434,6 +526,7 @@ namespace AweDev.PackageHub.Editor
 			public int Version;
 			public string PackageId;
 			public string Identifier;
+			public string PreviousIdentifier;
 			public string ExpectedMode;
 			public string StartedUtc;
 		}

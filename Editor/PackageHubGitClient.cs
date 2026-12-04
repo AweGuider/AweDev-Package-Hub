@@ -165,6 +165,120 @@ namespace AweDev.PackageHub.Editor
 				}
 			}
 
+			return CommitStaged(repositoryRoot, message);
+		}
+
+		public static PackageHubCommandResult CommitSelectedContents(
+			string repositoryPath,
+			IReadOnlyDictionary<string, string> selectedContents,
+			string message)
+		{
+			if (string.IsNullOrWhiteSpace(message))
+			{
+				return Failure("[Package Hub] Commit message is required.");
+			}
+
+			if (selectedContents == null || selectedContents.Count == 0)
+			{
+				return Failure("[Package Hub] Select at least one dependency file to commit.");
+			}
+
+			if (!TryGetRepositoryRoot(repositoryPath, out string repositoryRoot, out string failureReason))
+			{
+				return Failure(failureReason);
+			}
+
+			foreach (KeyValuePair<string, string> selectedContent in selectedContents)
+			{
+				if (!TryValidateRelativePath(repositoryRoot, selectedContent.Key, out _, out failureReason))
+				{
+					return Failure(failureReason);
+				}
+
+				PackageHubCommandResult blobResult = RunGit(
+					repositoryRoot,
+					new[] { "hash-object", "-w", "--stdin" },
+					selectedContent.Value);
+				if (!blobResult.IsSuccessful || string.IsNullOrWhiteSpace(blobResult.StandardOutput))
+				{
+					return blobResult.IsSuccessful
+						? Failure($"[Package Hub] Git did not create a blob for '{selectedContent.Key}'.")
+						: blobResult;
+				}
+
+				string cacheInfo = $"100644,{blobResult.StandardOutput.Trim()},{selectedContent.Key}";
+				PackageHubCommandResult stageResult = RunGit(
+					repositoryRoot,
+					new[] { "update-index", "--add", "--cacheinfo", cacheInfo });
+				if (!stageResult.IsSuccessful)
+				{
+					return stageResult;
+				}
+			}
+
+			return CommitStaged(repositoryRoot, message);
+		}
+
+		public static PackageHubCommandResult GetFileAtHead(string repositoryPath, string relativePath)
+		{
+			if (!TryValidateRelativePath(repositoryPath, relativePath, out string repositoryRoot, out string failureReason))
+			{
+				return Failure(failureReason);
+			}
+
+			return RunGit(repositoryRoot, new[] { "show", $"HEAD:{relativePath}" });
+		}
+
+		public static PackageHubCommandResult GetContentDiff(
+			string repositoryPath,
+			string relativePath,
+			string proposedContent)
+		{
+			PackageHubCommandResult head = GetFileAtHead(repositoryPath, relativePath);
+			if (!head.IsSuccessful)
+			{
+				return head;
+			}
+
+			string originalPath = Path.GetTempFileName();
+			string proposedPath = Path.GetTempFileName();
+			try
+			{
+				string originalContent = proposedContent != null && proposedContent.EndsWith("\r\n", StringComparison.Ordinal)
+					? head.StandardOutput + "\r\n"
+					: proposedContent != null && proposedContent.EndsWith("\n", StringComparison.Ordinal)
+						? head.StandardOutput + "\n"
+						: head.StandardOutput;
+				File.WriteAllText(originalPath, originalContent);
+				File.WriteAllText(proposedPath, proposedContent ?? string.Empty);
+				PackageHubCommandResult diff = RunGit(
+					repositoryPath,
+					new[] { "diff", "--no-index", "--no-ext-diff", "--", originalPath, proposedPath });
+				if (diff.ExitCode == 1)
+				{
+					diff.ExitCode = 0;
+				}
+
+				diff.StandardOutput = diff.StandardOutput
+					.Replace(originalPath.Replace('\\', '/'), $"a/{relativePath}")
+					.Replace(proposedPath.Replace('\\', '/'), $"b/{relativePath}")
+					.Replace(originalPath, $"a/{relativePath}")
+					.Replace(proposedPath, $"b/{relativePath}");
+				return diff;
+			}
+			catch (Exception exception)
+			{
+				return Failure($"[Package Hub] Could not build the consumer diff for '{relativePath}': {exception.Message}");
+			}
+			finally
+			{
+				TryDeleteTemporaryFile(originalPath);
+				TryDeleteTemporaryFile(proposedPath);
+			}
+		}
+
+		private static PackageHubCommandResult CommitStaged(string repositoryRoot, string message)
+		{
 			PackageHubCommandResult stagedCheck = RunGit(repositoryRoot, new[] { "diff", "--cached", "--quiet" });
 			if (stagedCheck.ExitCode == 0)
 			{
@@ -308,7 +422,10 @@ namespace AweDev.PackageHub.Editor
 			return isValid;
 		}
 
-		private static PackageHubCommandResult RunGit(string repositoryPath, IEnumerable<string> arguments)
+		private static PackageHubCommandResult RunGit(
+			string repositoryPath,
+			IEnumerable<string> arguments,
+			string standardInput = null)
 		{
 			try
 			{
@@ -320,6 +437,7 @@ namespace AweDev.PackageHub.Editor
 					UseShellExecute = false,
 					CreateNoWindow = true,
 					WindowStyle = ProcessWindowStyle.Hidden,
+					RedirectStandardInput = standardInput != null,
 					RedirectStandardOutput = true,
 					RedirectStandardError = true
 				};
@@ -333,6 +451,11 @@ namespace AweDev.PackageHub.Editor
 
 					Task<string> standardOutputTask = process.StandardOutput.ReadToEndAsync();
 					Task<string> standardErrorTask = process.StandardError.ReadToEndAsync();
+					if (standardInput != null)
+					{
+						process.StandardInput.Write(standardInput);
+						process.StandardInput.Close();
+					}
 					if (!process.WaitForExit(CommandTimeoutMilliseconds))
 					{
 						process.Kill();
@@ -353,6 +476,21 @@ namespace AweDev.PackageHub.Editor
 			catch (Exception exception)
 			{
 				return Failure($"[Package Hub] Git operation failed in '{repositoryPath}': {exception.Message}");
+			}
+		}
+
+		private static void TryDeleteTemporaryFile(string path)
+		{
+			try
+			{
+				if (File.Exists(path))
+				{
+					File.Delete(path);
+				}
+			}
+			catch (Exception)
+			{
+				// Temporary diff files are best-effort cleanup and contain no credentials.
 			}
 		}
 
