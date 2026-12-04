@@ -34,6 +34,7 @@ namespace AweDev.PackageHub.Editor
 		private Button _operationLogButton;
 		private Button _refreshButton;
 		private PackageHubEmbeddedConversionView _conversionView;
+		private PackageHubPushView _pushView;
 		private PackageHubReviewView _reviewView;
 
 		[MenuItem("Window/AweDev/Package Hub")]
@@ -60,7 +61,12 @@ namespace AweDev.PackageHub.Editor
 		{
 			if (_navigationList != null)
 			{
-				if (_conversionView != null)
+				if (_pushView != null)
+				{
+					_pushView.RefreshState();
+					RefreshNavigationState();
+				}
+				else if (_conversionView != null)
 				{
 					_conversionView.RefreshState();
 					RefreshNavigationState();
@@ -120,6 +126,13 @@ namespace AweDev.PackageHub.Editor
 
 		private void RefreshCurrentView()
 		{
+			if (_pushView != null)
+			{
+				_pushView.RefreshState();
+				RefreshNavigationState();
+				return;
+			}
+
 			if (_conversionView != null)
 			{
 				_conversionView.RefreshState();
@@ -368,6 +381,7 @@ namespace AweDev.PackageHub.Editor
 		private void DrawDetail(NavigationEntry entry)
 		{
 			_conversionView = null;
+			_pushView = null;
 			_reviewView = null;
 			_detailContent.Clear();
 			_detailTitle.text = entry.DisplayName;
@@ -569,7 +583,7 @@ namespace AweDev.PackageHub.Editor
 					OpenPackageReview(package, repositorySetting);
 					break;
 				case PackageHubPrimaryAction.Push:
-					PushChanges(repositorySetting.LocalPath);
+					OpenPush(package, repositorySetting);
 					break;
 				case PackageHubPrimaryAction.ConvertEmbedded:
 					OpenEmbeddedConversion(package, repositorySetting);
@@ -585,6 +599,7 @@ namespace AweDev.PackageHub.Editor
 			_detailTitle.text = "Embedded Conversion";
 			_detailSubtitle.text = package.DisplayName;
 			_detailContent.Clear();
+			_pushView = null;
 			_reviewView = null;
 			_conversionView = new PackageHubEmbeddedConversionView(
 				package,
@@ -659,6 +674,7 @@ namespace AweDev.PackageHub.Editor
 		{
 			SessionState.SetString(LastSelectionKey, contextId);
 			_conversionView = null;
+			_pushView = null;
 			_detailTitle.text = "Review & Commit";
 			_detailSubtitle.text = contextTitle;
 			_detailContent.Clear();
@@ -740,11 +756,42 @@ namespace AweDev.PackageHub.Editor
 			RefreshAll(false);
 		}
 
-		private void PushChanges(string repositoryPath)
+		private void OpenPush(
+			PackageHubPackageDefinition package,
+			PackageHubRepositorySetting repositorySetting)
 		{
-			PackageHubCommandResult result = PackageHubGitClient.Push(repositoryPath);
-			SetTransientMessage(result.IsSuccessful ? "Package changes were pushed." : result.CombinedOutput);
+			SessionState.SetString(LastSelectionKey, package.Id);
+			_conversionView = null;
+			_reviewView = null;
+			_detailTitle.text = "Push Changes";
+			_detailSubtitle.text = package.DisplayName;
+			_detailContent.Clear();
+			_pushView = new PackageHubPushView(
+				repositorySetting.LocalPath,
+				ClosePush,
+				HandlePushCompleted);
+			_detailContent.Add(_pushView);
+		}
+
+		private void ClosePush()
+		{
+			_pushView = null;
 			RefreshAll(false);
+		}
+
+		private void HandlePushCompleted(bool succeeded, string message)
+		{
+			if (succeeded)
+			{
+				_pushView = null;
+				RefreshAll(false);
+			}
+			else
+			{
+				RefreshNavigationState();
+			}
+
+			SetTransientMessage(message);
 		}
 
 		private void SavePackageConfiguration(

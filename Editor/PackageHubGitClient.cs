@@ -321,15 +321,109 @@ namespace AweDev.PackageHub.Editor
 			return commitResult;
 		}
 
-		public static PackageHubCommandResult Push(string repositoryPath)
+		public static bool TryBuildPushPlan(
+			string repositoryPath,
+			out PackageHubPushPlan plan,
+			out string failureReason)
 		{
-			if (!TryGetRepositoryRoot(repositoryPath, out string repositoryRoot, out string failureReason))
+			plan = null;
+			if (!TryGetRepositoryRoot(repositoryPath, out string repositoryRoot, out failureReason))
+			{
+				return false;
+			}
+
+			if (!TryGetStatus(repositoryRoot, out PackageHubGitStatus status, out failureReason))
+			{
+				return false;
+			}
+
+			plan = new PackageHubPushPlan
+			{
+				RepositoryRoot = repositoryRoot,
+				LocalBranch = status.Branch,
+				Upstream = status.Upstream,
+				Ahead = status.Ahead,
+				Behind = status.Behind,
+				IsDirty = !status.IsClean
+			};
+
+			if (string.IsNullOrWhiteSpace(status.Upstream))
+			{
+				plan.BlockReason = "The current branch has no configured upstream. Configure it outside the Hub before pushing.";
+				return true;
+			}
+
+			int separatorIndex = status.Upstream.IndexOf('/');
+			if (separatorIndex <= 0 || separatorIndex == status.Upstream.Length - 1)
+			{
+				plan.BlockReason = $"The configured upstream '{status.Upstream}' is not a valid remote branch.";
+				return true;
+			}
+
+			plan.RemoteName = status.Upstream.Substring(0, separatorIndex);
+			plan.RemoteBranch = status.Upstream.Substring(separatorIndex + 1);
+			PackageHubCommandResult outgoingResult = GetOutgoingCommits(repositoryRoot);
+			if (!outgoingResult.IsSuccessful)
+			{
+				failureReason = $"[Package Hub] Could not inspect outgoing commits for '{repositoryRoot}': {outgoingResult.CombinedOutput}";
+				plan = null;
+				return false;
+			}
+
+			plan.OutgoingCommits.AddRange(outgoingResult.StandardOutput
+				.Replace("\r", string.Empty)
+				.Split('\n')
+				.Where(line => !string.IsNullOrWhiteSpace(line)));
+			if (plan.IsDirty)
+			{
+				plan.BlockReason = "Review and commit or discard working-tree changes before pushing.";
+			}
+			else if (plan.Behind > 0)
+			{
+				plan.BlockReason = $"The local branch is behind {plan.Upstream} by {plan.Behind}. Resolve it outside the Hub before pushing.";
+			}
+			else if (plan.Ahead == 0 || plan.OutgoingCommits.Count == 0)
+			{
+				plan.BlockReason = "The branch has no outgoing commits to push.";
+			}
+
+			failureReason = null;
+			return true;
+		}
+
+		public static PackageHubCommandResult Push(PackageHubPushPlan expectedPlan)
+		{
+			if (expectedPlan == null)
+			{
+				return Failure("[Package Hub] Push confirmation is missing.");
+			}
+
+			if (!TryBuildPushPlan(expectedPlan.RepositoryRoot, out PackageHubPushPlan currentPlan, out string failureReason))
 			{
 				return Failure(failureReason);
 			}
 
-			PackageHubCommandResult pushResult = RunGit(repositoryRoot, new[] { "push" });
-			PackageHubOperationLog.Append("git push", repositoryRoot, pushResult.ExitCode, pushResult.CombinedOutput);
+			if (!currentPlan.CanPush)
+			{
+				return Failure($"[Package Hub] Push is blocked: {currentPlan.BlockReason}");
+			}
+
+			if (!expectedPlan.Matches(currentPlan))
+			{
+				return Failure("[Package Hub] Repository state changed after confirmation. Refresh and review the push again.");
+			}
+
+			PackageHubCommandResult pushResult = RunGit(
+				currentPlan.RepositoryRoot,
+				new[]
+				{
+					"push",
+					"--porcelain",
+					"--",
+					currentPlan.RemoteName,
+					$"{currentPlan.LocalBranch}:{currentPlan.RemoteBranch}"
+				});
+			PackageHubOperationLog.Append("git push", currentPlan.RepositoryRoot, pushResult.ExitCode, pushResult.CombinedOutput);
 			return pushResult;
 		}
 

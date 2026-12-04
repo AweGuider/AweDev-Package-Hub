@@ -378,6 +378,21 @@
     opacity: 0.68;
 }
 
+.package-hub-push {
+    min-height: 430px;
+    flex-grow: 1;
+}
+
+.package-hub-push-commit {
+    min-height: 24px;
+    padding: 4px 8px;
+    margin-bottom: 3px;
+    background-color: rgba(128, 128, 128, 0.08);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
 .package-hub-path-row {
     min-height: 24px;
     padding: 4px 8px;
