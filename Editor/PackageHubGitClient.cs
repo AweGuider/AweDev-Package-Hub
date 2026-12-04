@@ -1,0 +1,458 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.Linq;
+using System.Text;
+using System.Threading.Tasks;
+
+namespace AweDev.PackageHub.Editor
+{
+	internal static class PackageHubGitClient
+	{
+		private const int CommandTimeoutMilliseconds = 60000;
+		private const long MaximumInlineDiffBytes = 524288;
+
+		public static bool TryGetRepositoryRoot(string path, out string repositoryRoot, out string failureReason)
+		{
+			repositoryRoot = null;
+			failureReason = null;
+			if (string.IsNullOrWhiteSpace(path) || !Directory.Exists(path))
+			{
+				failureReason = $"[Package Hub] Repository path is unavailable: '{path}'.";
+				return false;
+			}
+
+			PackageHubCommandResult result = RunGit(path, new[] { "rev-parse", "--show-toplevel" });
+			if (!result.IsSuccessful)
+			{
+				failureReason = $"[Package Hub] Could not identify the Git repository for '{path}': {result.CombinedOutput}";
+				return false;
+			}
+
+			repositoryRoot = Path.GetFullPath(result.StandardOutput.Trim());
+			return true;
+		}
+
+		public static bool TryGetStatus(string repositoryPath, out PackageHubGitStatus status, out string failureReason)
+		{
+			status = new PackageHubGitStatus();
+			failureReason = null;
+			if (!TryGetRepositoryRoot(repositoryPath, out string repositoryRoot, out failureReason))
+			{
+				return false;
+			}
+
+			PackageHubCommandResult result = RunGit(repositoryRoot, new[] { "status", "--porcelain=v1", "--branch" });
+			if (!result.IsSuccessful)
+			{
+				failureReason = $"[Package Hub] Could not read Git status for '{repositoryRoot}': {result.CombinedOutput}";
+				return false;
+			}
+
+			string[] lines = result.StandardOutput.Replace("\r", string.Empty).Split('\n');
+			if (lines.Length > 0 && lines[0].StartsWith("## ", StringComparison.Ordinal))
+			{
+				ParseBranchHeader(lines[0].Substring(3), status);
+			}
+
+			for (int i = 1; i < lines.Length; i++)
+			{
+				string line = lines[i];
+				if (line.Length < 4)
+				{
+					continue;
+				}
+
+				string filePath = line.Substring(3);
+				int renameSeparator = filePath.IndexOf(" -> ", StringComparison.Ordinal);
+				if (renameSeparator >= 0)
+				{
+					filePath = filePath.Substring(renameSeparator + 4);
+				}
+
+				status.Files.Add(new PackageHubGitFile
+				{
+					IndexStatus = line[0].ToString(),
+					WorkTreeStatus = line[1].ToString(),
+					Path = filePath.Trim('"')
+				});
+			}
+
+			return true;
+		}
+
+		public static PackageHubCommandResult GetDiff(string repositoryPath, string relativePath, bool staged)
+		{
+			if (!TryValidateRelativePath(repositoryPath, relativePath, out string repositoryRoot, out string failureReason))
+			{
+				return Failure(failureReason);
+			}
+
+			List<string> arguments = new List<string> { "diff" };
+			if (staged)
+			{
+				arguments.Add("--cached");
+			}
+
+			arguments.Add("--");
+			arguments.Add(relativePath);
+			PackageHubCommandResult result = RunGit(repositoryRoot, arguments);
+			if (result.IsSuccessful && string.IsNullOrWhiteSpace(result.StandardOutput))
+			{
+				string fullPath = Path.GetFullPath(Path.Combine(repositoryRoot, relativePath));
+				if (File.Exists(fullPath))
+				{
+					try
+					{
+						FileInfo fileInfo = new FileInfo(fullPath);
+						result.StandardOutput = fileInfo.Length > MaximumInlineDiffBytes
+							? $"File is too large for inline review ({fileInfo.Length} bytes). Open it in an external diff tool."
+							: File.ReadAllText(fullPath);
+					}
+					catch (Exception exception)
+					{
+						result.StandardError = $"Binary or unreadable file: {exception.Message}";
+					}
+				}
+			}
+
+			return result;
+		}
+
+		public static PackageHubCommandResult CommitSelected(
+			string repositoryPath,
+			IReadOnlyList<string> selectedPaths,
+			string message)
+		{
+			if (string.IsNullOrWhiteSpace(message))
+			{
+				return Failure("[Package Hub] Commit message is required.");
+			}
+
+			if (!TryGetRepositoryRoot(repositoryPath, out string repositoryRoot, out string failureReason))
+			{
+				return Failure(failureReason);
+			}
+
+			if (selectedPaths.Count > 0)
+			{
+				List<string> stageArguments = new List<string> { "add", "--" };
+				foreach (string selectedPath in selectedPaths)
+				{
+					if (!TryValidateRelativePath(repositoryRoot, selectedPath, out _, out failureReason))
+					{
+						return Failure(failureReason);
+					}
+
+					stageArguments.Add(selectedPath);
+				}
+
+				PackageHubCommandResult stageResult = RunGit(repositoryRoot, stageArguments);
+				if (!stageResult.IsSuccessful)
+				{
+					return stageResult;
+				}
+			}
+
+			PackageHubCommandResult stagedCheck = RunGit(repositoryRoot, new[] { "diff", "--cached", "--quiet" });
+			if (stagedCheck.ExitCode == 0)
+			{
+				return Failure("[Package Hub] No staged changes are available to commit.");
+			}
+			if (stagedCheck.ExitCode > 1)
+			{
+				return stagedCheck;
+			}
+
+			PackageHubCommandResult commitResult = RunGit(repositoryRoot, new[] { "commit", "-m", message });
+			PackageHubOperationLog.Append("git commit", repositoryRoot, commitResult.ExitCode, commitResult.CombinedOutput);
+			return commitResult;
+		}
+
+		public static PackageHubCommandResult Push(string repositoryPath)
+		{
+			if (!TryGetRepositoryRoot(repositoryPath, out string repositoryRoot, out string failureReason))
+			{
+				return Failure(failureReason);
+			}
+
+			PackageHubCommandResult pushResult = RunGit(repositoryRoot, new[] { "push" });
+			PackageHubOperationLog.Append("git push", repositoryRoot, pushResult.ExitCode, pushResult.CombinedOutput);
+			return pushResult;
+		}
+
+		public static PackageHubCommandResult GetOutgoingCommits(string repositoryPath)
+		{
+			if (!TryGetRepositoryRoot(repositoryPath, out string repositoryRoot, out string failureReason))
+			{
+				return Failure(failureReason);
+			}
+
+			return RunGit(repositoryRoot, new[] { "log", "--format=%h %s", "@{upstream}..HEAD" });
+		}
+
+		public static bool TryBuildReleaseDryRun(
+			PackageHubPackageDefinition package,
+			string repositoryPath,
+			string tag,
+			bool allowMissingUnityValidation,
+			out string report)
+		{
+			StringBuilder builder = new StringBuilder();
+			bool isValid = true;
+			if (!TryGetStatus(repositoryPath, out PackageHubGitStatus status, out string failureReason))
+			{
+				report = failureReason;
+				return false;
+			}
+
+			AppendCheck(builder, status.IsClean, "Repository is clean.", "Repository has uncommitted changes.", ref isValid);
+			AppendCheck(
+				builder,
+				status.Branch == package.DevelopmentBranch,
+				$"Current branch is '{package.DevelopmentBranch}'.",
+				$"Current branch is '{status.Branch}', expected '{package.DevelopmentBranch}'.",
+				ref isValid);
+			AppendCheck(
+				builder,
+				status.Behind == 0,
+				"Development branch is not behind upstream.",
+				$"Development branch is behind by {status.Behind}.",
+				ref isValid);
+
+			PackageHubCommandResult mainCheck = RunGit(repositoryPath, new[]
+			{
+				"merge-base",
+				"--is-ancestor",
+				package.ReleaseBranch,
+				package.DevelopmentBranch
+			});
+			AppendCheck(
+				builder,
+				mainCheck.IsSuccessful,
+				$"'{package.ReleaseBranch}' can fast-forward to '{package.DevelopmentBranch}'.",
+				$"'{package.ReleaseBranch}' cannot fast-forward to '{package.DevelopmentBranch}'.",
+				ref isValid);
+
+			PackageHubCommandResult tagCheck = RunGit(repositoryPath, new[] { "show-ref", "--verify", "--quiet", $"refs/tags/{tag}" });
+			AppendCheck(builder, tagCheck.ExitCode != 0, $"Tag '{tag}' is available locally.", $"Tag '{tag}' already exists locally.", ref isValid);
+			PackageHubCommandResult remoteTagCheck = RunGit(repositoryPath, new[]
+			{
+				"ls-remote",
+				"--exit-code",
+				"--tags",
+				"origin",
+				$"refs/tags/{tag}"
+			});
+			bool remoteTagIsAvailable = remoteTagCheck.ExitCode == 2;
+			AppendCheck(
+				builder,
+				remoteTagIsAvailable,
+				$"Tag '{tag}' is available on origin.",
+				remoteTagCheck.ExitCode == 0
+					? $"Tag '{tag}' already exists on origin."
+					: $"Could not verify tag '{tag}' on origin: {remoteTagCheck.CombinedOutput}",
+				ref isValid);
+
+			List<string> missingUnityVersions = package.SupportedUnityVersions
+				.Where(version => !UnityEngine.Application.unityVersion.StartsWith(version, StringComparison.Ordinal))
+				.ToList();
+			if (missingUnityVersions.Count > 0)
+			{
+				if (allowMissingUnityValidation)
+				{
+					builder.AppendLine($"OVERRIDE: Unity validation not run for {string.Join(", ", missingUnityVersions)}. Override recorded in this dry run.");
+				}
+				else
+				{
+					builder.AppendLine($"FAIL: Unity validation not run for {string.Join(", ", missingUnityVersions)}.");
+					isValid = false;
+				}
+			}
+
+			builder.AppendLine();
+			builder.AppendLine("Dry-run release plan (nothing will be published):");
+			builder.AppendLine($"1. Push '{package.DevelopmentBranch}'.");
+			builder.AppendLine($"2. Fast-forward and push '{package.ReleaseBranch}'.");
+			builder.AppendLine($"3. Create and push lightweight tag '{tag}'.");
+			builder.AppendLine("4. Switch the consumer to the tagged Git dependency.");
+			builder.AppendLine("5. Review the consumer dependency update as a separate commit.");
+
+			report = builder.ToString().TrimEnd();
+			PackageHubOperationLog.Append(
+				allowMissingUnityValidation ? "release dry run with validation override" : "release dry run",
+				repositoryPath,
+				isValid ? 0 : 1,
+				report);
+			return isValid;
+		}
+
+		private static PackageHubCommandResult RunGit(string repositoryPath, IEnumerable<string> arguments)
+		{
+			try
+			{
+				ProcessStartInfo startInfo = new ProcessStartInfo
+				{
+					FileName = "git",
+					Arguments = string.Join(" ", arguments.Select(QuoteArgument)),
+					WorkingDirectory = Path.GetFullPath(repositoryPath),
+					UseShellExecute = false,
+					CreateNoWindow = true,
+					WindowStyle = ProcessWindowStyle.Hidden,
+					RedirectStandardOutput = true,
+					RedirectStandardError = true
+				};
+
+				using (Process process = Process.Start(startInfo))
+				{
+					if (process == null)
+					{
+						return Failure("[Package Hub] Git process could not be started.");
+					}
+
+					Task<string> standardOutputTask = process.StandardOutput.ReadToEndAsync();
+					Task<string> standardErrorTask = process.StandardError.ReadToEndAsync();
+					if (!process.WaitForExit(CommandTimeoutMilliseconds))
+					{
+						process.Kill();
+						return Failure($"[Package Hub] Git operation timed out after {CommandTimeoutMilliseconds / 1000} seconds.");
+					}
+
+					string standardOutput = standardOutputTask.GetAwaiter().GetResult();
+					string standardError = standardErrorTask.GetAwaiter().GetResult();
+
+					return new PackageHubCommandResult
+					{
+						ExitCode = process.ExitCode,
+						StandardOutput = standardOutput.TrimEnd(),
+						StandardError = standardError.TrimEnd()
+					};
+				}
+			}
+			catch (Exception exception)
+			{
+				return Failure($"[Package Hub] Git operation failed in '{repositoryPath}': {exception.Message}");
+			}
+		}
+
+		private static bool TryValidateRelativePath(
+			string repositoryPath,
+			string relativePath,
+			out string repositoryRoot,
+			out string failureReason)
+		{
+			if (!TryGetRepositoryRoot(repositoryPath, out repositoryRoot, out failureReason))
+			{
+				return false;
+			}
+
+			if (string.IsNullOrWhiteSpace(relativePath) || Path.IsPathRooted(relativePath))
+			{
+				failureReason = $"[Package Hub] Invalid repository-relative path: '{relativePath}'.";
+				return false;
+			}
+
+			string rootWithSeparator = repositoryRoot.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
+			string fullPath = Path.GetFullPath(Path.Combine(repositoryRoot, relativePath));
+			if (!fullPath.StartsWith(rootWithSeparator, StringComparison.OrdinalIgnoreCase))
+			{
+				failureReason = $"[Package Hub] Path escapes the registered repository: '{relativePath}'.";
+				return false;
+			}
+
+			return true;
+		}
+
+		private static void ParseBranchHeader(string header, PackageHubGitStatus status)
+		{
+			int trackingStart = header.IndexOf("...", StringComparison.Ordinal);
+			int detailsStart = header.IndexOf(" [", StringComparison.Ordinal);
+			status.Branch = trackingStart >= 0 ? header.Substring(0, trackingStart) : (detailsStart >= 0 ? header.Substring(0, detailsStart) : header);
+
+			if (trackingStart >= 0)
+			{
+				int upstreamEnd = detailsStart >= 0 ? detailsStart : header.Length;
+				status.Upstream = header.Substring(trackingStart + 3, upstreamEnd - trackingStart - 3);
+			}
+
+			status.Ahead = ParseCount(header, "ahead ");
+			status.Behind = ParseCount(header, "behind ");
+		}
+
+		private static int ParseCount(string value, string marker)
+		{
+			int start = value.IndexOf(marker, StringComparison.Ordinal);
+			if (start < 0)
+			{
+				return 0;
+			}
+
+			start += marker.Length;
+			int end = start;
+			while (end < value.Length && char.IsDigit(value[end]))
+			{
+				end++;
+			}
+
+			return int.TryParse(value.Substring(start, end - start), out int count) ? count : 0;
+		}
+
+		private static void AppendCheck(
+			StringBuilder builder,
+			bool passed,
+			string successMessage,
+			string failureMessage,
+			ref bool isValid)
+		{
+			builder.AppendLine($"{(passed ? "PASS" : "FAIL")}: {(passed ? successMessage : failureMessage)}");
+			isValid &= passed;
+		}
+
+		private static PackageHubCommandResult Failure(string message)
+		{
+			return new PackageHubCommandResult
+			{
+				ExitCode = -1,
+				StandardError = message ?? "[Package Hub] Unknown Git failure.",
+				StandardOutput = string.Empty
+			};
+		}
+
+		private static string QuoteArgument(string value)
+		{
+			if (value == null)
+			{
+				return "\"\"";
+			}
+
+			StringBuilder builder = new StringBuilder(value.Length + 2);
+			builder.Append('"');
+			int backslashCount = 0;
+			foreach (char character in value)
+			{
+				if (character == '\\')
+				{
+					backslashCount++;
+					continue;
+				}
+
+				if (character == '"')
+				{
+					builder.Append('\\', backslashCount * 2 + 1);
+					builder.Append('"');
+					backslashCount = 0;
+					continue;
+				}
+
+				builder.Append('\\', backslashCount);
+				backslashCount = 0;
+				builder.Append(character);
+			}
+
+			builder.Append('\\', backslashCount * 2);
+			builder.Append('"');
+			return builder.ToString();
+		}
+	}
+}

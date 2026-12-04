@@ -1,0 +1,17 @@
+{
+  "name": "com.awedev.package-hub",
+  "version": "0.1.0",
+  "displayName": "AweDev Package Hub",
+  "description": "Editor tooling for installing, developing, committing, validating, and releasing reusable Unity packages.",
+  "unity": "2022.3",
+  "keywords": [
+    "unity",
+    "upm",
+    "packages",
+    "git",
+    "workflow"
+  ],
+  "author": {
+    "name": "AweDev"
+  }
+}

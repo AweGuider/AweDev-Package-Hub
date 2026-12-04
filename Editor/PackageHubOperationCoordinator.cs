@@ -1,0 +1,368 @@
+using System;
+using System.IO;
+using System.Linq;
+
+using UnityEditor;
+using UnityEditor.PackageManager;
+using UnityEditor.PackageManager.Requests;
+using UnityEngine;
+
+namespace AweDev.PackageHub.Editor
+{
+	[InitializeOnLoad]
+	internal static class PackageHubOperationCoordinator
+	{
+		private const string OperationStateRelativePath = "Library/AweDev/PackageHub/operation.json";
+		private static AddRequest _addRequest;
+		private static ListRequest _recoveryRequest;
+		private static PackageHubOperationState _operation;
+
+		public static event Action StateChanged;
+
+		public static bool IsBusy => _addRequest != null || _recoveryRequest != null;
+		public static string LastMessage { get; private set; }
+
+		static PackageHubOperationCoordinator()
+		{
+			EditorApplication.update += Update;
+			TryBeginRecovery();
+		}
+
+		public static PackageHubPackageState GetPackageState(string packageId)
+		{
+			if (_operation != null && _operation.PackageId == packageId && IsBusy)
+			{
+				return new PackageHubPackageState
+				{
+					Mode = PackageHubMode.Resolving,
+					Message = $"Switching to {_operation.ExpectedMode}."
+				};
+			}
+
+			UnityEditor.PackageManager.PackageInfo package = UnityEditor.PackageManager.PackageInfo
+				.GetAllRegisteredPackages()
+				.FirstOrDefault(candidate => candidate.name == packageId);
+			if (package == null)
+			{
+				return new PackageHubPackageState
+				{
+					Mode = PackageHubMode.NotInstalled,
+					Message = "Not installed."
+				};
+			}
+
+			PackageHubMode mode;
+			switch (package.source)
+			{
+				case PackageSource.Git:
+					mode = PackageHubMode.Stable;
+					break;
+				case PackageSource.Local:
+					mode = PackageHubMode.LocalDevelopment;
+					break;
+				case PackageSource.Embedded:
+					mode = PackageHubMode.AttentionRequired;
+					break;
+				default:
+					mode = PackageHubMode.AttentionRequired;
+					break;
+			}
+
+			return new PackageHubPackageState
+			{
+				Mode = mode,
+				Source = package.source,
+				Version = package.version,
+				ResolvedPath = package.resolvedPath,
+				Message = mode == PackageHubMode.AttentionRequired
+					? $"Package source '{package.source}' is not a managed Stable or Local Development dependency."
+					: package.packageId
+			};
+		}
+
+		public static bool TryUseLocal(
+			PackageHubPackageDefinition package,
+			string localRepositoryPath,
+			out string failureReason)
+		{
+			failureReason = null;
+			if (IsBusy)
+			{
+				failureReason = "[Package Hub] Another Package Manager operation is active.";
+				return false;
+			}
+
+			if (!TryValidateLocalPackage(package, localRepositoryPath, out failureReason))
+			{
+				return false;
+			}
+
+			if (!TryValidateConsumerDependencyFiles(out failureReason))
+			{
+				return false;
+			}
+
+			string identifier = $"file:{Path.GetFullPath(localRepositoryPath).Replace('\\', '/')}";
+			return TryStartAdd(package.Id, identifier, PackageHubMode.LocalDevelopment, out failureReason);
+		}
+
+		public static bool TryUseStable(
+			PackageHubPackageDefinition package,
+			string tag,
+			out string failureReason)
+		{
+			failureReason = null;
+			if (IsBusy)
+			{
+				failureReason = "[Package Hub] Another Package Manager operation is active.";
+				return false;
+			}
+
+			if (string.IsNullOrWhiteSpace(tag) || !tag.StartsWith("v", StringComparison.Ordinal))
+			{
+				failureReason = "[Package Hub] Stable tag must use the 'v{version}' format.";
+				return false;
+			}
+
+			if (string.IsNullOrWhiteSpace(package.GitUrl))
+			{
+				failureReason = $"[Package Hub] Git URL is missing for '{package.Id}'.";
+				return false;
+			}
+
+			if (!TryValidateConsumerDependencyFiles(out failureReason))
+			{
+				return false;
+			}
+
+			return TryStartAdd(package.Id, $"{package.GitUrl}#{tag}", PackageHubMode.Stable, out failureReason);
+		}
+
+		private static bool TryStartAdd(
+			string packageId,
+			string identifier,
+			PackageHubMode expectedMode,
+			out string failureReason)
+		{
+			try
+			{
+				_operation = new PackageHubOperationState
+				{
+					Version = 1,
+					PackageId = packageId,
+					Identifier = identifier,
+					ExpectedMode = expectedMode.ToString(),
+					StartedUtc = DateTime.UtcNow.ToString("O")
+				};
+				SaveOperation();
+				_addRequest = Client.Add(identifier);
+				LastMessage = $"Resolving '{packageId}' as {expectedMode}.";
+				PackageHubOperationLog.Append("package switch started", packageId, 0, $"Target mode: {expectedMode}.");
+				StateChanged?.Invoke();
+				failureReason = null;
+				return true;
+			}
+			catch (Exception exception)
+			{
+				ClearOperation();
+				failureReason = $"[Package Hub] Could not start Package Manager operation for '{packageId}': {exception.Message}";
+				return false;
+			}
+		}
+
+		private static void Update()
+		{
+			if (_addRequest != null && _addRequest.IsCompleted)
+			{
+				if (_addRequest.Status == StatusCode.Success)
+				{
+					LastMessage = $"Resolved '{_operation.PackageId}' as {_operation.ExpectedMode}.";
+					PackageHubOperationLog.Append("package switch completed", _operation.PackageId, 0, LastMessage);
+				}
+				else
+				{
+					LastMessage = $"[Package Hub] Package Manager failed for '{_operation.PackageId}': {_addRequest.Error?.message}";
+					PackageHubOperationLog.Append("package switch failed", _operation.PackageId, 1, LastMessage);
+				}
+
+				_addRequest = null;
+				ClearOperation();
+				StateChanged?.Invoke();
+			}
+
+			if (_recoveryRequest != null && _recoveryRequest.IsCompleted)
+			{
+				ListRequest completedRequest = _recoveryRequest;
+				_recoveryRequest = null;
+				if (completedRequest.Status == StatusCode.Success)
+				{
+					PackageHubPackageState state = GetPackageState(_operation.PackageId);
+					LastMessage = state.Mode.ToString() == _operation.ExpectedMode
+						? $"Recovered completed operation for '{_operation.PackageId}'."
+						: $"[Package Hub] Interrupted operation for '{_operation.PackageId}' requires attention. Current mode: {state.Mode}.";
+				}
+				else
+				{
+					LastMessage = $"[Package Hub] Could not recover the interrupted Package Manager operation: {completedRequest.Error?.message}";
+				}
+
+				ClearOperation();
+				StateChanged?.Invoke();
+			}
+		}
+
+		private static bool TryValidateLocalPackage(
+			PackageHubPackageDefinition package,
+			string localRepositoryPath,
+			out string failureReason)
+		{
+			if (string.IsNullOrWhiteSpace(localRepositoryPath) || !Directory.Exists(localRepositoryPath))
+			{
+				failureReason = $"[Package Hub] Local repository is unavailable: '{localRepositoryPath}'.";
+				return false;
+			}
+
+			if (!PackageHubGitClient.TryGetRepositoryRoot(localRepositoryPath, out _, out failureReason))
+			{
+				return false;
+			}
+
+			string manifestPath = Path.Combine(localRepositoryPath, "package.json");
+			if (!File.Exists(manifestPath))
+			{
+				failureReason = $"[Package Hub] Package manifest is missing: '{manifestPath}'.";
+				return false;
+			}
+
+			try
+			{
+				PackageManifestData manifest = JsonUtility.FromJson<PackageManifestData>(File.ReadAllText(manifestPath));
+				if (manifest == null || manifest.Name != package.Id)
+				{
+					failureReason = $"[Package Hub] Manifest ID does not match '{package.Id}' in '{manifestPath}'.";
+					return false;
+				}
+			}
+			catch (Exception exception)
+			{
+				failureReason = $"[Package Hub] Could not read package manifest '{manifestPath}': {exception.Message}";
+				return false;
+			}
+
+			failureReason = null;
+			return true;
+		}
+
+		private static bool TryValidateConsumerDependencyFiles(out string failureReason)
+		{
+			string projectRoot = Directory.GetParent(Application.dataPath)?.FullName ?? Application.dataPath;
+			if (!PackageHubGitClient.TryGetRepositoryRoot(projectRoot, out string repositoryRoot, out failureReason))
+			{
+				return false;
+			}
+
+			if (!PackageHubGitClient.TryGetStatus(repositoryRoot, out PackageHubGitStatus status, out failureReason))
+			{
+				return false;
+			}
+
+			string projectRelativePath = GetRelativePath(repositoryRoot, projectRoot);
+			string manifestPath = NormalizeGitPath(Path.Combine(projectRelativePath, "Packages/manifest.json"));
+			string lockPath = NormalizeGitPath(Path.Combine(projectRelativePath, "Packages/packages-lock.json"));
+			if (status.Files.Any(file => file.Path == manifestPath || file.Path == lockPath))
+			{
+				failureReason = "[Package Hub] Consumer dependency files already have uncommitted changes. Review or commit them before switching package modes.";
+				return false;
+			}
+
+			return true;
+		}
+
+		private static void TryBeginRecovery()
+		{
+			string operationPath = GetOperationPath();
+			if (!File.Exists(operationPath))
+			{
+				return;
+			}
+
+			try
+			{
+				_operation = JsonUtility.FromJson<PackageHubOperationState>(File.ReadAllText(operationPath));
+				if (_operation == null || string.IsNullOrWhiteSpace(_operation.PackageId))
+				{
+					ClearOperation();
+					return;
+				}
+
+				_recoveryRequest = Client.List(true);
+				LastMessage = $"Recovering interrupted operation for '{_operation.PackageId}'.";
+			}
+			catch (Exception exception)
+			{
+				LastMessage = $"[Package Hub] Could not read operation state '{operationPath}': {exception.Message}";
+				ClearOperation();
+			}
+		}
+
+		private static void SaveOperation()
+		{
+			string operationPath = GetOperationPath();
+			string directory = Path.GetDirectoryName(operationPath);
+			if (string.IsNullOrWhiteSpace(directory))
+			{
+				throw new InvalidOperationException($"Operation directory is invalid for '{operationPath}'.");
+			}
+
+			Directory.CreateDirectory(directory);
+			File.WriteAllText(operationPath, JsonUtility.ToJson(_operation, true));
+		}
+
+		private static void ClearOperation()
+		{
+			string operationPath = GetOperationPath();
+			if (File.Exists(operationPath))
+			{
+				File.Delete(operationPath);
+			}
+
+			_operation = null;
+		}
+
+		private static string GetOperationPath()
+		{
+			string projectRoot = Directory.GetParent(Application.dataPath)?.FullName ?? Application.dataPath;
+			return Path.GetFullPath(Path.Combine(projectRoot, OperationStateRelativePath));
+		}
+
+		private static string GetRelativePath(string basePath, string targetPath)
+		{
+			Uri baseUri = new Uri(basePath.TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar);
+			Uri targetUri = new Uri(targetPath.TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar);
+			return Uri.UnescapeDataString(baseUri.MakeRelativeUri(targetUri).ToString()).TrimEnd('/');
+		}
+
+		private static string NormalizeGitPath(string path)
+		{
+			return path.Replace('\\', '/').TrimStart('/');
+		}
+
+		[Serializable]
+		private sealed class PackageManifestData
+		{
+			[SerializeField] private string name;
+
+			public string Name => name;
+		}
+
+		[Serializable]
+		private sealed class PackageHubOperationState
+		{
+			public int Version;
+			public string PackageId;
+			public string Identifier;
+			public string ExpectedMode;
+			public string StartedUtc;
+		}
+	}
+}
