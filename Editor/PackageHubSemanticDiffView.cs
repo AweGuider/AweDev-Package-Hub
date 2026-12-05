@@ -11,16 +11,38 @@ namespace AweDev.PackageHub.Editor
 		private static readonly Font DiffFont = EditorGUIUtility.Load("Fonts/RobotoMono/RobotoMono-Regular.ttf") as Font;
 
 		private readonly VisualElement _lines;
+		private readonly ScrollView _scroll;
 
 		public PackageHubSemanticDiffView()
 		{
 			AddToClassList("package-hub-semantic-diff");
-			ScrollView scroll = new ScrollView(ScrollViewMode.VerticalAndHorizontal);
-			scroll.AddToClassList("package-hub-semantic-diff-scroll");
+			_scroll = new ScrollView(ScrollViewMode.VerticalAndHorizontal)
+			{
+				nestedInteractionKind = ScrollView.NestedInteractionKind.ForwardScrolling
+			};
+			_scroll.AddToClassList("package-hub-semantic-diff-scroll");
+			_scroll.RegisterCallback<WheelEvent>(HandleWheel, TrickleDown.TrickleDown);
 			_lines = new VisualElement();
 			_lines.AddToClassList("package-hub-semantic-diff-lines");
-			scroll.Add(_lines);
-			Add(scroll);
+			_scroll.Add(_lines);
+			Add(_scroll);
+		}
+
+		private void HandleWheel(WheelEvent wheelEvent)
+		{
+			Scroller scroller = wheelEvent.shiftKey
+				? _scroll.horizontalScroller
+				: _scroll.verticalScroller;
+			float delta = wheelEvent.delta.y * _scroll.mouseWheelScrollSize;
+			float nextValue = Mathf.Clamp(scroller.value + delta, scroller.lowValue, scroller.highValue);
+			if (Mathf.Approximately(scroller.value, nextValue))
+			{
+				return;
+			}
+
+			scroller.value = nextValue;
+			wheelEvent.PreventDefault();
+			wheelEvent.StopPropagation();
 		}
 
 		public void SetContent(string content)

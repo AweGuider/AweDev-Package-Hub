@@ -18,6 +18,10 @@ namespace AweDev.PackageHub.Editor
 		private readonly VisualElement _body;
 		private readonly Dictionary<string, TransferDecision> _decisions =
 			new Dictionary<string, TransferDecision>(StringComparer.OrdinalIgnoreCase);
+		private readonly Dictionary<string, Label> _decisionLabels =
+			new Dictionary<string, Label>(StringComparer.OrdinalIgnoreCase);
+		private readonly Dictionary<string, VisualElement> _fileRows =
+			new Dictionary<string, VisualElement>(StringComparer.OrdinalIgnoreCase);
 		private readonly string _localRepositoryPath;
 		private readonly Action _onBack;
 		private readonly Action<string> _onCompleted;
@@ -25,6 +29,12 @@ namespace AweDev.PackageHub.Editor
 		private readonly Label _stepLabel;
 
 		private PackageHubEmbeddedConversionPlan _plan;
+		private Button _applyButton;
+		private bool _automaticFilesExpanded;
+		private Button _continueButton;
+		private Button _discardButton;
+		private VisualElement _previewPane;
+		private Label _progressLabel;
 		private string _selectedPath;
 		private bool _showingConfirmation;
 
@@ -42,7 +52,7 @@ namespace AweDev.PackageHub.Editor
 
 			VisualElement header = new VisualElement();
 			header.AddToClassList("package-hub-conversion-header");
-			Button backButton = new Button(_onBack) { text = "‹ Back to package" };
+			Button backButton = new Button(_onBack) { text = "‹ Back" };
 			backButton.AddToClassList("package-hub-review-back");
 			header.Add(backButton);
 
@@ -92,6 +102,11 @@ namespace AweDev.PackageHub.Editor
 				}
 			}
 
+			if (!string.IsNullOrWhiteSpace(_selectedPath) && !_plan.TryGetDifference(_selectedPath, out _))
+			{
+				_selectedPath = null;
+			}
+
 			if (_showingConfirmation && HasUnresolvedDecisions())
 			{
 				_showingConfirmation = false;
@@ -126,12 +141,10 @@ namespace AweDev.PackageHub.Editor
 		private void DrawComparison()
 		{
 			_body.Clear();
+			_fileRows.Clear();
+			_decisionLabels.Clear();
 			_stepLabel.text = "Step 1 of 2 · Compare files";
-			AddNotice("Choose what the shared repository should contain for every changed file. Nothing is copied or removed until the next step is confirmed.");
-			VisualElement paths = CreateCard("Conversion source and destination");
-			AddInfoRow(paths, "Embedded project copy", _plan.EmbeddedRoot);
-			AddInfoRow(paths, "Shared repository", _plan.PackageRoot);
-			_body.Add(paths);
+			AddNotice("Review each changed file. Nothing is copied or removed until the next step is confirmed.");
 
 			PackageHubEmbeddedDifference[] transferable = _plan.Differences.Where(difference => difference.CanTransfer).ToArray();
 			PackageHubEmbeddedDifference[] repositoryOnly = _plan.Differences.Where(difference => !difference.CanTransfer).ToArray();
@@ -158,10 +171,12 @@ namespace AweDev.PackageHub.Editor
 			{
 				Foldout automatic = new Foldout
 				{
-					text = $"Kept from repository automatically ({repositoryOnly.Length})",
-					value = false
+					text = $"Shared-only files ({repositoryOnly.Length})",
+					tooltip = "These files exist only in the shared package and remain unchanged.",
+					value = _automaticFilesExpanded
 				};
 				automatic.AddToClassList("package-hub-review-group");
+				automatic.RegisterValueChangedCallback(change => _automaticFilesExpanded = change.newValue);
 				foreach (PackageHubEmbeddedDifference difference in repositoryOnly)
 				{
 					automatic.Add(CreateAutomaticRow(difference));
@@ -171,56 +186,56 @@ namespace AweDev.PackageHub.Editor
 			filesPane.Add(fileScroll);
 			comparison.Add(filesPane);
 
-			VisualElement previewPane = new VisualElement();
-			previewPane.AddToClassList("package-hub-conversion-preview");
-			Label previewTitle = new Label(string.IsNullOrWhiteSpace(_selectedPath) ? "Select a file to compare" : _selectedPath);
-			previewTitle.AddToClassList("package-hub-review-section-title");
-			previewPane.Add(previewTitle);
-			PackageHubSemanticDiffView preview = new PackageHubSemanticDiffView();
-			if (string.IsNullOrWhiteSpace(_selectedPath) || !_plan.TryGetDifference(_selectedPath, out PackageHubEmbeddedDifference selected))
-			{
-				preview.SetContent("Select a file to see what the embedded project version would change.");
-			}
-			else
-			{
-				PackageHubCommandResult result = PackageHubEmbeddedConversion.GetPreview(_plan, selected.RelativePath);
-				preview.SetContent(result.IsSuccessful ? result.StandardOutput : result.CombinedOutput);
-			}
-			previewPane.Add(preview);
-			comparison.Add(previewPane);
+			_previewPane = new VisualElement();
+			_previewPane.AddToClassList("package-hub-conversion-preview");
+			comparison.Add(_previewPane);
 			_body.Add(comparison);
+			DrawPreview();
 
 			VisualElement footer = new VisualElement();
 			footer.AddToClassList("package-hub-conversion-footer");
-			int unresolved = CountDecisions(TransferDecision.Unresolved);
-			Label progress = new Label(unresolved == 0 ? "All file decisions are complete." : $"{unresolved} file decision{(unresolved == 1 ? string.Empty : "s")} remaining");
-			progress.AddToClassList("package-hub-muted-text");
-			footer.Add(progress);
-			Button continueButton = new Button(ShowConfirmation) { text = "Continue to confirmation" };
-			continueButton.AddToClassList("package-hub-primary-button");
-			continueButton.SetEnabled(unresolved == 0);
-			footer.Add(continueButton);
+			_progressLabel = new Label();
+			_progressLabel.AddToClassList("package-hub-muted-text");
+			footer.Add(_progressLabel);
+			_continueButton = new Button(ShowConfirmation) { text = "Continue to confirmation" };
+			_continueButton.AddToClassList("package-hub-primary-button");
+			footer.Add(_continueButton);
 			_body.Add(footer);
+			UpdateProgress();
 		}
 
 		private VisualElement CreateDecisionRow(PackageHubEmbeddedDifference difference)
 		{
 			VisualElement row = new VisualElement();
 			row.AddToClassList("package-hub-conversion-file");
-			row.EnableInClassList("package-hub-conversion-file--selected", string.Equals(_selectedPath, difference.RelativePath, StringComparison.OrdinalIgnoreCase));
-			Button fileButton = new Button(() => SelectFile(difference.RelativePath)) { text = difference.RelativePath, tooltip = difference.RelativePath };
-			fileButton.AddToClassList("package-hub-conversion-file-button");
-			row.Add(fileButton);
-			Label kind = new Label(GetKindLabel(difference));
-			kind.AddToClassList("package-hub-conversion-file-kind");
-			row.Add(kind);
+			row.EnableInClassList(
+				"package-hub-conversion-file--selected",
+				string.Equals(_selectedPath, difference.RelativePath, StringComparison.OrdinalIgnoreCase));
+			_fileRows[difference.RelativePath] = row;
 
-			VisualElement choices = new VisualElement();
-			choices.AddToClassList("package-hub-conversion-choices");
-			TransferDecision decision = _decisions[difference.RelativePath];
-			choices.Add(CreateChoiceButton("Keep repository version", decision == TransferDecision.KeepRepository, () => SetDecision(difference.RelativePath, TransferDecision.KeepRepository)));
-			choices.Add(CreateChoiceButton("Use embedded project version", decision == TransferDecision.UseEmbedded, () => SetDecision(difference.RelativePath, TransferDecision.UseEmbedded)));
-			row.Add(choices);
+			VisualElement heading = new VisualElement();
+			heading.AddToClassList("package-hub-conversion-file-heading");
+			Button fileButton = new Button(() => SelectFile(difference.RelativePath))
+			{
+				text = difference.RelativePath,
+				tooltip = difference.RelativePath
+			};
+			fileButton.AddToClassList("package-hub-conversion-file-button");
+			heading.Add(fileButton);
+			Label decisionLabel = new Label();
+			decisionLabel.AddToClassList("package-hub-conversion-file-decision");
+			heading.Add(decisionLabel);
+			row.Add(heading);
+			_decisionLabels[difference.RelativePath] = decisionLabel;
+			UpdateDecisionLabel(difference.RelativePath);
+
+			string note = GetFileNote(difference);
+			if (!string.IsNullOrWhiteSpace(note))
+			{
+				Label noteLabel = new Label(note);
+				noteLabel.AddToClassList("package-hub-conversion-file-kind");
+				row.Add(noteLabel);
+			}
 			return row;
 		}
 
@@ -228,34 +243,133 @@ namespace AweDev.PackageHub.Editor
 		{
 			VisualElement row = new VisualElement();
 			row.AddToClassList("package-hub-conversion-automatic-file");
-			Label status = new Label("Keep");
-			status.AddToClassList("package-hub-review-included");
-			row.Add(status);
-			Button fileButton = new Button(() => SelectFile(difference.RelativePath)) { text = difference.RelativePath, tooltip = difference.RelativePath };
+			row.EnableInClassList(
+				"package-hub-conversion-file--selected",
+				string.Equals(_selectedPath, difference.RelativePath, StringComparison.OrdinalIgnoreCase));
+			_fileRows[difference.RelativePath] = row;
+			Button fileButton = new Button(() => SelectFile(difference.RelativePath))
+			{
+				text = difference.RelativePath,
+				tooltip = difference.RelativePath
+			};
 			fileButton.AddToClassList("package-hub-review-file-button");
 			row.Add(fileButton);
 			return row;
 		}
 
-		private static Button CreateChoiceButton(string text, bool selected, Action onClick)
+		private void DrawPreview()
 		{
-			Button button = new Button(onClick) { text = text };
-			button.AddToClassList("package-hub-conversion-choice");
-			button.EnableInClassList("package-hub-conversion-choice--selected", selected);
-			return button;
+			_previewPane.Clear();
+			_applyButton = null;
+			_discardButton = null;
+			Label title = new Label(string.IsNullOrWhiteSpace(_selectedPath) ? "Select a file to compare" : _selectedPath);
+			title.AddToClassList("package-hub-review-section-title");
+			_previewPane.Add(title);
+
+			PackageHubSemanticDiffView preview = new PackageHubSemanticDiffView();
+			if (string.IsNullOrWhiteSpace(_selectedPath) ||
+				!_plan.TryGetDifference(_selectedPath, out PackageHubEmbeddedDifference selected))
+			{
+				preview.SetContent("Select a file to review its differences.");
+				_previewPane.Add(preview);
+				return;
+			}
+
+			if (selected.CanTransfer)
+			{
+				Label direction = new Label(
+					"If applied: red − lines are removed from the shared package; green + lines are added.");
+				direction.AddToClassList("package-hub-conversion-diff-direction");
+				_previewPane.Add(direction);
+
+				VisualElement choices = new VisualElement();
+				choices.AddToClassList("package-hub-conversion-choices");
+				_discardButton = new Button(() => SetDecision(_selectedPath, TransferDecision.KeepRepository))
+				{
+					text = "Discard changes",
+					tooltip = "Leave the shared package unchanged and discard this project's version during conversion."
+				};
+				_discardButton.AddToClassList("package-hub-conversion-choice");
+				choices.Add(_discardButton);
+				_applyButton = new Button(() => SetDecision(_selectedPath, TransferDecision.UseEmbedded))
+				{
+					text = "Apply changes",
+					tooltip = "Copy this project's version into the shared package."
+				};
+				_applyButton.AddToClassList("package-hub-conversion-choice");
+				_applyButton.AddToClassList("package-hub-conversion-choice--apply");
+				choices.Add(_applyButton);
+				_previewPane.Add(choices);
+				UpdatePreviewDecisionState();
+			}
+
+			PackageHubCommandResult result = PackageHubEmbeddedConversion.GetPreview(_plan, selected.RelativePath);
+			preview.SetContent(result.IsSuccessful ? result.StandardOutput : result.CombinedOutput);
+			_previewPane.Add(preview);
 		}
 
 		private void SelectFile(string path)
 		{
+			if (_fileRows.TryGetValue(_selectedPath ?? string.Empty, out VisualElement previousRow))
+			{
+				previousRow.RemoveFromClassList("package-hub-conversion-file--selected");
+			}
+
 			_selectedPath = path;
-			DrawComparison();
+			if (_fileRows.TryGetValue(_selectedPath, out VisualElement selectedRow))
+			{
+				selectedRow.AddToClassList("package-hub-conversion-file--selected");
+			}
+			DrawPreview();
 		}
 
 		private void SetDecision(string path, TransferDecision decision)
 		{
 			_decisions[path] = decision;
-			_selectedPath = path;
-			DrawComparison();
+			UpdateDecisionLabel(path);
+			UpdatePreviewDecisionState();
+			UpdateProgress();
+		}
+
+		private void UpdateDecisionLabel(string path)
+		{
+			if (!_decisionLabels.TryGetValue(path, out Label label) || !_decisions.TryGetValue(path, out TransferDecision decision))
+			{
+				return;
+			}
+
+			label.text = decision == TransferDecision.UseEmbedded
+				? "Apply"
+				: decision == TransferDecision.KeepRepository
+					? "Discard"
+					: "Undecided";
+			label.EnableInClassList("package-hub-conversion-file-decision--apply", decision == TransferDecision.UseEmbedded);
+			label.EnableInClassList("package-hub-conversion-file-decision--discard", decision == TransferDecision.KeepRepository);
+		}
+
+		private void UpdatePreviewDecisionState()
+		{
+			if (_applyButton == null || _discardButton == null || !_decisions.TryGetValue(_selectedPath ?? string.Empty, out TransferDecision decision))
+			{
+				return;
+			}
+
+			_applyButton.EnableInClassList("package-hub-conversion-choice--selected", decision == TransferDecision.UseEmbedded);
+			_discardButton.EnableInClassList("package-hub-conversion-choice--selected", decision == TransferDecision.KeepRepository);
+		}
+
+		private void UpdateProgress()
+		{
+			if (_progressLabel == null || _continueButton == null)
+			{
+				return;
+			}
+
+			int unresolved = CountDecisions(TransferDecision.Unresolved);
+			_progressLabel.text = unresolved == 0
+				? "All file decisions are complete."
+				: $"{unresolved} file decision{(unresolved == 1 ? string.Empty : "s")} remaining";
+			_continueButton.SetEnabled(unresolved == 0);
 		}
 
 		private void ShowConfirmation()
@@ -272,17 +386,21 @@ namespace AweDev.PackageHub.Editor
 		private void DrawConfirmation()
 		{
 			_stepLabel.text = "Step 2 of 2 · Confirm conversion";
-			AddNotice("Review the complete plan below. Confirming will copy the selected embedded files, remove the embedded package, and switch this project to Local Development.");
+			AddNotice(
+				"Review the complete plan below. Confirming will copy the selected embedded files, " +
+				"remove the embedded package, and switch this project to Local Development.");
 			VisualElement summary = CreateCard("Decision summary");
-			AddInfoRow(summary, "Use embedded project version", CountDecisions(TransferDecision.UseEmbedded).ToString());
-			AddInfoRow(summary, "Keep repository version", CountDecisions(TransferDecision.KeepRepository).ToString());
+			AddInfoRow(summary, "Apply project changes", CountDecisions(TransferDecision.UseEmbedded).ToString());
+			AddInfoRow(summary, "Discard project changes", CountDecisions(TransferDecision.KeepRepository).ToString());
 			AddInfoRow(summary, "Repository-only files kept", _plan.Differences.Count(difference => !difference.CanTransfer).ToString());
 			_body.Add(summary);
 
 			VisualElement decisions = CreateCard("File decisions");
 			foreach (PackageHubEmbeddedDifference difference in _plan.Differences.Where(item => item.CanTransfer))
 			{
-				string decision = _decisions[difference.RelativePath] == TransferDecision.UseEmbedded ? "Use embedded project version" : "Keep repository version";
+				string decision = _decisions[difference.RelativePath] == TransferDecision.UseEmbedded
+					? "Apply changes"
+					: "Discard changes";
 				AddInfoRow(decisions, decision, difference.RelativePath);
 			}
 			_body.Add(decisions);
@@ -385,18 +503,25 @@ namespace AweDev.PackageHub.Editor
 			return _decisions.Any(pair => pair.Value == TransferDecision.Unresolved);
 		}
 
-		private static string GetKindLabel(PackageHubEmbeddedDifference difference)
+		private static string GetFileNote(PackageHubEmbeddedDifference difference)
 		{
-			string label = difference.Kind == PackageHubEmbeddedDifferenceKind.EmbeddedOnly ? "Only in embedded project" : "Different content";
+			List<string> notes = new List<string>();
+			if (difference.Kind == PackageHubEmbeddedDifferenceKind.EmbeddedOnly)
+			{
+				notes.Add("New in project");
+			}
+
 			if (difference.IsBinary)
 			{
-				label += " · binary";
+				notes.Add("Binary file");
 			}
-			else if (difference.IsRepositoryDirty)
+
+			if (difference.IsRepositoryDirty)
 			{
-				label += " · repository has Git changes";
+				notes.Add("Shared file has Git changes");
 			}
-			return label;
+
+			return string.Join(" · ", notes);
 		}
 	}
 }

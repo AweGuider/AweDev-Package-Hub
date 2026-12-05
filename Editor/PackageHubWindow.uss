@@ -411,8 +411,8 @@
 
 .package-hub-conversion-step {
     margin-left: 12px;
-    font-size: 10px;
-    opacity: 0.72;
+    font-size: 11px;
+    opacity: 0.82;
 }
 
 .package-hub-conversion-body {
@@ -421,8 +421,9 @@
 }
 
 .package-hub-conversion-comparison {
+    height: 420px;
     min-height: 330px;
-    flex-grow: 1;
+    flex-grow: 0;
     flex-direction: row;
     margin-top: 2px;
     border-width: 1px;
@@ -430,8 +431,8 @@
 }
 
 .package-hub-conversion-files {
-    width: 330px;
-    min-width: 280px;
+    width: 300px;
+    min-width: 260px;
     padding: 10px;
     border-right-width: 1px;
     border-right-color: rgba(128, 128, 128, 0.22);
@@ -444,13 +445,19 @@
 }
 
 .package-hub-conversion-file {
-    min-height: 76px;
+    min-height: 42px;
     margin-bottom: 5px;
     padding: 6px;
     border-width: 1px;
     border-color: rgba(128, 128, 128, 0.2);
     border-radius: 3px;
     background-color: rgba(128, 128, 128, 0.04);
+}
+
+.package-hub-conversion-file-heading {
+    min-height: 28px;
+    flex-direction: row;
+    align-items: center;
 }
 
 .package-hub-conversion-file:hover {
@@ -465,6 +472,7 @@
 }
 
 .package-hub-conversion-file-button {
+    flex-grow: 1;
     height: 22px;
     min-width: 0;
     padding-left: 0;
@@ -478,21 +486,58 @@
 }
 
 .package-hub-conversion-file-kind {
-    margin: 1px 0 5px 2px;
-    font-size: 9px;
-    opacity: 0.66;
+    margin: 1px 2px 3px 2px;
+    font-size: 10px;
+    opacity: 0.72;
+}
+
+.package-hub-conversion-file-decision {
+    width: 66px;
+    min-width: 66px;
+    margin-left: 6px;
+    padding: 3px 5px;
+    font-size: 10px;
+    background-color: rgba(128, 128, 128, 0.12);
+    border-radius: 3px;
+    -unity-text-align: middle-center;
+}
+
+.package-hub-conversion-file-decision--apply {
+    background-color: rgba(55, 150, 78, 0.22);
+    color: rgb(184, 230, 190);
+}
+
+.package-hub-conversion-file-decision--discard {
+    background-color: rgba(185, 128, 68, 0.2);
+    color: rgb(232, 205, 170);
+}
+
+.package-hub-conversion-diff-direction {
+    margin-bottom: 6px;
+    padding: 6px 8px;
+    font-size: 11px;
+    white-space: normal;
+    background-color: rgba(64, 128, 192, 0.12);
+    border-left-width: 3px;
+    border-left-color: rgb(64, 128, 192);
 }
 
 .package-hub-conversion-choices {
     flex-direction: row;
+    margin-bottom: 8px;
 }
 
 .package-hub-conversion-choice {
-    flex-grow: 1;
-    min-width: 0;
-    height: 24px;
-    margin-right: 4px;
-    font-size: 9px;
+    width: 112px;
+    min-width: 112px;
+    height: 28px;
+    margin-right: 6px;
+    font-size: 11px;
+}
+
+.package-hub-conversion-choice--apply {
+    border-left-width: 3px;
+    border-left-color: rgb(72, 168, 92);
 }
 
 .package-hub-conversion-choice--selected {
@@ -503,7 +548,7 @@
 }
 
 .package-hub-conversion-automatic-file {
-    min-height: 24px;
+    min-height: 26px;
     flex-direction: row;
     align-items: center;
 }
@@ -518,6 +563,11 @@
 
 .package-hub-conversion-footer > .package-hub-muted-text {
     flex-grow: 1;
+}
+
+.package-hub-conversion-footer > .package-hub-primary-button:disabled {
+    background-color: rgba(128, 128, 128, 0.18);
+    color: rgba(220, 220, 220, 0.48);
 }
 
 .package-hub-conversion-confirm-actions {
@@ -550,7 +600,7 @@
 .package-hub-semantic-diff {
     flex-grow: 1;
     min-width: 0;
-    min-height: 280px;
+    min-height: 220px;
     background-color: rgba(18, 18, 18, 0.46);
     border-width: 1px;
     border-color: rgba(128, 128, 128, 0.24);
@@ -618,18 +668,6 @@
     padding: 10px;
     white-space: normal;
     opacity: 0.72;
-}
-
-.package-hub-conversion-summary {
-    margin-bottom: 10px;
-    padding: 10px 12px;
-    border-width: 1px;
-    border-color: rgba(128, 128, 128, 0.28);
-    border-radius: 3px;
-}
-
-.package-hub-conversion-actions {
-    padding-top: 10px;
 }
 
 .package-hub-muted-text {
