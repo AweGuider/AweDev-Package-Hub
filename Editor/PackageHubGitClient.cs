@@ -210,6 +210,49 @@ namespace AweDev.PackageHub.Editor
 				{
 					return Failure(failureReason);
 				}
+			}
+
+			HashSet<string> deletionPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+			foreach (string deletedPath in deletedPaths ?? Array.Empty<string>())
+			{
+				if (selectedContents != null && selectedContents.ContainsKey(deletedPath))
+				{
+					return Failure($"[Package Hub] Project update cannot both write and delete '{deletedPath}'.");
+				}
+
+				if (!deletionPaths.Add(deletedPath))
+				{
+					return Failure($"[Package Hub] Project update contains the deletion more than once: '{deletedPath}'.");
+				}
+
+				if (!TryValidateRelativePath(repositoryRoot, deletedPath, out _, out failureReason))
+				{
+					return Failure(failureReason);
+				}
+			}
+
+			if (!TryGetStatus(repositoryRoot, out PackageHubGitStatus status, out failureReason))
+			{
+				return Failure(failureReason);
+			}
+
+			foreach (string deletedPath in deletionPaths)
+			{
+				PackageHubGitFile gitFile = status.Files.FirstOrDefault(file =>
+					string.Equals(file.Path, deletedPath, StringComparison.OrdinalIgnoreCase));
+				if (gitFile == null || !gitFile.IsDeleted)
+				{
+					string gitState = gitFile == null
+						? "not present in Git status"
+						: $"reported as '{gitFile.IndexStatus}{gitFile.WorkTreeStatus}'";
+					return Failure(
+						$"[Package Hub] Git no longer reports the selected project file as deleted: '{deletedPath}' ({gitState}). Refresh and review the project update again.");
+				}
+			}
+
+			foreach (KeyValuePair<string, string> selectedContent in selectedContents ??
+				new Dictionary<string, string>())
+			{
 
 				PackageHubCommandResult blobResult = RunGit(
 					repositoryRoot,
@@ -232,30 +275,29 @@ namespace AweDev.PackageHub.Editor
 				}
 			}
 
-			foreach (string deletedPath in deletedPaths ?? Array.Empty<string>())
+			foreach (string deletedPath in deletionPaths)
 			{
-				if (selectedContents != null && selectedContents.ContainsKey(deletedPath))
-				{
-					return Failure($"[Package Hub] Project update cannot both write and delete '{deletedPath}'.");
-				}
-
-				if (!TryValidateRelativePath(repositoryRoot, deletedPath, out _, out failureReason))
-				{
-					return Failure(failureReason);
-				}
-
-				string fullPath = Path.GetFullPath(Path.Combine(repositoryRoot, deletedPath));
-				if (File.Exists(fullPath) || Directory.Exists(fullPath))
-				{
-					return Failure($"[Package Hub] Expected project update deletion is no longer deleted: '{deletedPath}'.");
-				}
-
 				PackageHubCommandResult stageResult = RunGit(
 					repositoryRoot,
-					new[] { "update-index", "--remove", "--", deletedPath });
+					new[] { "update-index", "--force-remove", "--", deletedPath });
 				if (!stageResult.IsSuccessful)
 				{
 					return stageResult;
+				}
+			}
+
+			if (!TryGetStatus(repositoryRoot, out PackageHubGitStatus stagedStatus, out failureReason))
+			{
+				return Failure(failureReason);
+			}
+
+			foreach (string deletedPath in deletionPaths)
+			{
+				PackageHubGitFile stagedFile = stagedStatus.Files.FirstOrDefault(file =>
+					string.Equals(file.Path, deletedPath, StringComparison.OrdinalIgnoreCase));
+				if (stagedFile == null || stagedFile.IndexStatus != "D")
+				{
+					return Failure($"[Package Hub] Git did not stage the selected project deletion: '{deletedPath}'.");
 				}
 			}
 

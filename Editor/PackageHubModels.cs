@@ -62,6 +62,7 @@ namespace AweDev.PackageHub.Editor
 		public string WorkTreeStatus;
 		public string Path;
 
+		public bool IsDeleted => IndexStatus == "D" || WorkTreeStatus == "D";
 		public bool IsStaged => IndexStatus != " " && IndexStatus != "?";
 	}
 

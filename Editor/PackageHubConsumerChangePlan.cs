@@ -83,18 +83,6 @@ namespace AweDev.PackageHub.Editor
 			{
 				if (_deletedPaths.Contains(selectedPath))
 				{
-					string deletedFullPath = Path.GetFullPath(Path.Combine(RepositoryRoot, selectedPath));
-					if (File.Exists(deletedFullPath) || Directory.Exists(deletedFullPath))
-					{
-						return Failure($"Consumer package file changed after review. Refresh before committing: '{selectedPath}'.");
-					}
-
-					PackageHubCommandResult head = PackageHubGitClient.GetFileAtHead(RepositoryRoot, selectedPath);
-					if (!head.IsSuccessful)
-					{
-						return Failure($"Consumer package deletion is no longer tracked at HEAD: '{selectedPath}'.");
-					}
-
 					selectedDeletions.Add(selectedPath);
 					continue;
 				}
@@ -271,7 +259,7 @@ namespace AweDev.PackageHub.Editor
 				string packageMetaPath = $"{packagesRoot}/{packageId}.meta";
 				foreach (PackageHubGitFile file in files ?? Enumerable.Empty<PackageHubGitFile>())
 				{
-					bool isDeletion = file != null && (file.IndexStatus == "D" || file.WorkTreeStatus == "D");
+					bool isDeletion = file != null && file.IsDeleted;
 					if (!isDeletion || string.IsNullOrWhiteSpace(file.Path))
 					{
 						continue;
