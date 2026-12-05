@@ -418,7 +418,7 @@ namespace AweDev.PackageHub.Editor
 			IReadOnlyList<string> changedPaths = inspected
 				? plan.ChangedPaths.OrderBy(path => path, StringComparer.Ordinal).ToArray()
 				: Array.Empty<string>();
-			string projectUpdateFailure = inspected && changedPaths.Count == 0
+			string projectUpdateFailure = inspected && !string.IsNullOrWhiteSpace(plan.CommitBlockReason)
 				? plan.CommitBlockReason
 				: failureReason;
 			bool requiresAttention = !_inspectionPending &&
@@ -428,7 +428,7 @@ namespace AweDev.PackageHub.Editor
 				: !inspected
 				? "Unavailable"
 				: !string.IsNullOrWhiteSpace(projectUpdateFailure)
-					? "Staged changes blocked"
+					? "Action required"
 					: changedPaths.Count > 0
 						? $"{changedPaths.Count} pending"
 						: "Clean";
@@ -1191,7 +1191,11 @@ namespace AweDev.PackageHub.Editor
 			}
 
 			ignoredIds.AddRange(managedLocalIds);
-			return PackageHubConsumerChangePlanner.TryBuild(ignoredIds, out plan, out failureReason);
+			return PackageHubConsumerChangePlanner.TryBuild(
+				ignoredIds,
+				PackageHubCatalog.GetPackages(_settings).Select(package => package.Id),
+				out plan,
+				out failureReason);
 		}
 
 		private void RevealSettings()

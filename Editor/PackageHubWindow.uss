@@ -340,6 +340,25 @@
     white-space: nowrap;
 }
 
+.package-hub-review-selection-header,
+.package-hub-review-group-actions {
+    flex-direction: row;
+    align-items: center;
+}
+
+.package-hub-review-selection-header > .package-hub-review-section-title {
+    flex-grow: 1;
+}
+
+.package-hub-review-group-actions {
+    margin: 2px 0 4px 18px;
+}
+
+.package-hub-review-selection-button {
+    width: 76px;
+    margin-left: 4px;
+}
+
 .package-hub-review-file-scroll,
 .package-hub-review-diff-text {
     flex-grow: 1;

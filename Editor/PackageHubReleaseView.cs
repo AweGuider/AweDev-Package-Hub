@@ -127,9 +127,9 @@ namespace AweDev.PackageHub.Editor
 			AddInfoRow(card, "Current", currentVersion);
 			VisualElement presets = new VisualElement();
 			presets.AddToClassList("package-hub-release-presets");
-			AddPresetButton(presets, "Patch", currentVersion, PackageHubVersionIncrement.Patch);
-			AddPresetButton(presets, "Minor", currentVersion, PackageHubVersionIncrement.Minor);
 			AddPresetButton(presets, "Major", currentVersion, PackageHubVersionIncrement.Major);
+			AddPresetButton(presets, "Minor", currentVersion, PackageHubVersionIncrement.Minor);
+			AddPresetButton(presets, "Patch", currentVersion, PackageHubVersionIncrement.Patch);
 			card.Add(presets);
 
 			TextField releaseVersionField = new TextField("Release version")

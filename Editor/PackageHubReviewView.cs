@@ -80,9 +80,14 @@ namespace AweDev.PackageHub.Editor
 			splitView.AddToClassList("package-hub-review-split");
 			VisualElement filesPane = new VisualElement();
 			filesPane.AddToClassList("package-hub-review-files");
+			VisualElement selectionHeader = new VisualElement();
+			selectionHeader.AddToClassList("package-hub-review-selection-header");
 			_selectionLabel = new Label();
 			_selectionLabel.AddToClassList("package-hub-review-section-title");
-			filesPane.Add(_selectionLabel);
+			selectionHeader.Add(_selectionLabel);
+			selectionHeader.Add(CreateSelectionButton("Select all", () => SetSelection(_files.Where(IsSelectable), true)));
+			selectionHeader.Add(CreateSelectionButton("Deselect all", () => SetSelection(_files, false)));
+			filesPane.Add(selectionHeader);
 			ScrollView fileScroll = new ScrollView();
 			fileScroll.AddToClassList("package-hub-review-file-scroll");
 			_fileGroups = new VisualElement();
@@ -211,6 +216,15 @@ namespace AweDev.PackageHub.Editor
 				value = true
 			};
 			group.AddToClassList("package-hub-review-group");
+			if (!alreadyIncluded)
+			{
+				VisualElement actions = new VisualElement();
+				actions.AddToClassList("package-hub-review-group-actions");
+				actions.Add(CreateSelectionButton("Select all", () => SetSelection(files, true)));
+				actions.Add(CreateSelectionButton("Deselect all", () => SetSelection(files, false)));
+				group.Add(actions);
+			}
+
 			foreach (PackageHubGitFile file in files)
 			{
 				VisualElement row = new VisualElement();
@@ -256,6 +270,40 @@ namespace AweDev.PackageHub.Editor
 			}
 
 			_fileGroups.Add(group);
+		}
+
+		private static Button CreateSelectionButton(string text, Action onClick)
+		{
+			Button button = new Button(onClick) { text = text };
+			button.AddToClassList("package-hub-secondary-button");
+			button.AddToClassList("package-hub-review-selection-button");
+			return button;
+		}
+
+		private static bool IsSelectable(PackageHubGitFile file)
+		{
+			return file != null && file.WorkTreeStatus != " ";
+		}
+
+		private void SetSelection(IEnumerable<PackageHubGitFile> files, bool selected)
+		{
+			foreach (PackageHubGitFile file in files)
+			{
+				if (selected)
+				{
+					if (IsSelectable(file))
+					{
+						_selectedPaths.Add(file.Path);
+					}
+				}
+				else
+				{
+					_selectedPaths.Remove(file.Path);
+				}
+			}
+
+			DrawFileGroups();
+			UpdateCommitState();
 		}
 
 		private void SelectFile(PackageHubGitFile file, bool staged)

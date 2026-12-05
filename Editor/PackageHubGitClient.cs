@@ -173,14 +173,29 @@ namespace AweDev.PackageHub.Editor
 			IReadOnlyDictionary<string, string> selectedContents,
 			string message)
 		{
+			return CommitSelectedContents(
+				repositoryPath,
+				selectedContents,
+				Array.Empty<string>(),
+				message);
+		}
+
+		public static PackageHubCommandResult CommitSelectedContents(
+			string repositoryPath,
+			IReadOnlyDictionary<string, string> selectedContents,
+			IReadOnlyCollection<string> deletedPaths,
+			string message)
+		{
 			if (string.IsNullOrWhiteSpace(message))
 			{
 				return Failure("[Package Hub] Commit message is required.");
 			}
 
-			if (selectedContents == null || selectedContents.Count == 0)
+			int contentCount = selectedContents?.Count ?? 0;
+			int deletionCount = deletedPaths?.Count ?? 0;
+			if (contentCount == 0 && deletionCount == 0)
 			{
-				return Failure("[Package Hub] Select at least one dependency file to commit.");
+				return Failure("[Package Hub] Select at least one project update to commit.");
 			}
 
 			if (!TryGetRepositoryRoot(repositoryPath, out string repositoryRoot, out string failureReason))
@@ -188,7 +203,8 @@ namespace AweDev.PackageHub.Editor
 				return Failure(failureReason);
 			}
 
-			foreach (KeyValuePair<string, string> selectedContent in selectedContents)
+			foreach (KeyValuePair<string, string> selectedContent in selectedContents ??
+				new Dictionary<string, string>())
 			{
 				if (!TryValidateRelativePath(repositoryRoot, selectedContent.Key, out _, out failureReason))
 				{
@@ -210,6 +226,33 @@ namespace AweDev.PackageHub.Editor
 				PackageHubCommandResult stageResult = RunGit(
 					repositoryRoot,
 					new[] { "update-index", "--add", "--cacheinfo", cacheInfo });
+				if (!stageResult.IsSuccessful)
+				{
+					return stageResult;
+				}
+			}
+
+			foreach (string deletedPath in deletedPaths ?? Array.Empty<string>())
+			{
+				if (selectedContents != null && selectedContents.ContainsKey(deletedPath))
+				{
+					return Failure($"[Package Hub] Project update cannot both write and delete '{deletedPath}'.");
+				}
+
+				if (!TryValidateRelativePath(repositoryRoot, deletedPath, out _, out failureReason))
+				{
+					return Failure(failureReason);
+				}
+
+				string fullPath = Path.GetFullPath(Path.Combine(repositoryRoot, deletedPath));
+				if (File.Exists(fullPath) || Directory.Exists(fullPath))
+				{
+					return Failure($"[Package Hub] Expected project update deletion is no longer deleted: '{deletedPath}'.");
+				}
+
+				PackageHubCommandResult stageResult = RunGit(
+					repositoryRoot,
+					new[] { "update-index", "--remove", "--", deletedPath });
 				if (!stageResult.IsSuccessful)
 				{
 					return stageResult;

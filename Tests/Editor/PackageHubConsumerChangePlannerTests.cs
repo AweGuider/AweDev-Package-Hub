@@ -91,5 +91,87 @@ namespace AweDev.PackageHub.Editor.Tests
 			Assert.That(succeeded, Is.True, failureReason);
 			Assert.That(changedIds, Does.Contain("Project package configuration"));
 		}
+
+		[Test]
+		public void GetManagedPackageDeletionPaths_IncludesOnlyRegisteredPackageFiles()
+		{
+			PackageHubGitFile[] files =
+			{
+				new PackageHubGitFile
+				{
+					IndexStatus = " ",
+					WorkTreeStatus = "D",
+					Path = "GMTK2024/Packages/com.awedev.audio/Runtime/AudioCue.cs"
+				},
+				new PackageHubGitFile
+				{
+					IndexStatus = " ",
+					WorkTreeStatus = "D",
+					Path = "GMTK2024/Packages/com.example.unmanaged/Runtime/Other.cs"
+				},
+				new PackageHubGitFile
+				{
+					IndexStatus = " ",
+					WorkTreeStatus = "M",
+					Path = "GMTK2024/Packages/com.awedev.audio/package.json"
+				}
+			};
+
+			IReadOnlyDictionary<string, string> deletions =
+				PackageHubConsumerChangePlanner.GetManagedPackageDeletionPaths(
+					files,
+					"GMTK2024",
+					new[] { "com.awedev.audio" });
+
+			Assert.That(deletions.Count, Is.EqualTo(1));
+			Assert.That(
+				deletions["GMTK2024/Packages/com.awedev.audio/Runtime/AudioCue.cs"],
+				Is.EqualTo("com.awedev.audio"));
+		}
+
+		[Test]
+		public void GetManagedPackageDeletionPaths_IncludesPackageRootMetaFile()
+		{
+			PackageHubGitFile[] files =
+			{
+				new PackageHubGitFile
+				{
+					IndexStatus = "D",
+					WorkTreeStatus = " ",
+					Path = "Packages/com.awedev.audio.meta"
+				}
+			};
+
+			IReadOnlyDictionary<string, string> deletions =
+				PackageHubConsumerChangePlanner.GetManagedPackageDeletionPaths(
+					files,
+					string.Empty,
+					new[] { "com.awedev.audio" });
+
+			Assert.That(deletions.Keys, Is.EqualTo(new[] { "Packages/com.awedev.audio.meta" }));
+		}
+
+		[Test]
+		public void GetManagedPackageDeletionBlockReason_LocalConversionRequiresStableMode()
+		{
+			string reason = PackageHubConsumerChangePlanner.GetManagedPackageDeletionBlockReason(
+				new[] { "com.awedev.audio" },
+				new[] { "com.awedev.audio" },
+				Array.Empty<string>());
+
+			Assert.That(reason, Does.Contain("Return converted packages to Stable"));
+			Assert.That(reason, Does.Contain("com.awedev.audio"));
+		}
+
+		[Test]
+		public void GetManagedPackageDeletionBlockReason_TaggedDependencyAllowsRemoval()
+		{
+			string reason = PackageHubConsumerChangePlanner.GetManagedPackageDeletionBlockReason(
+				new[] { "com.awedev.audio" },
+				Array.Empty<string>(),
+				new[] { "com.awedev.audio" });
+
+			Assert.That(reason, Is.Null);
+		}
 	}
 }

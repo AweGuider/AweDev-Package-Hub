@@ -51,7 +51,7 @@ namespace AweDev.PackageHub.Editor
 			IReadOnlyDictionary<string, PackageHubRepositorySetting> repositories)
 		{
 			PackageHubInspectionResult result = new PackageHubInspectionResult();
-			TryBuildConsumerChangePlan(out result.ConsumerPlan, out result.ConsumerFailure);
+			TryBuildConsumerChangePlan(packages, out result.ConsumerPlan, out result.ConsumerFailure);
 			foreach (PackageHubPackageDefinition package in packages)
 			{
 				repositories.TryGetValue(package.Id, out PackageHubRepositorySetting repository);
@@ -87,6 +87,7 @@ namespace AweDev.PackageHub.Editor
 		}
 
 		private static bool TryBuildConsumerChangePlan(
+			IReadOnlyList<PackageHubPackageDefinition> packages,
 			out PackageHubConsumerChangePlan plan,
 			out string failureReason)
 		{
@@ -110,7 +111,11 @@ namespace AweDev.PackageHub.Editor
 			}
 
 			ignoredIds.AddRange(managedLocalIds);
-			return PackageHubConsumerChangePlanner.TryBuild(ignoredIds, out plan, out failureReason);
+			return PackageHubConsumerChangePlanner.TryBuild(
+				ignoredIds,
+				packages.Select(package => package.Id),
+				out plan,
+				out failureReason);
 		}
 	}
 }

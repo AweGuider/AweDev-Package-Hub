@@ -8,6 +8,7 @@ namespace AweDev.PackageHub.Editor
 {
 	internal sealed class PackageHubConsumerChangePlan
 	{
+		private readonly HashSet<string> _deletedPaths;
 		private readonly Dictionary<string, string> _stagedContents;
 		private readonly Dictionary<string, string> _sourceContents;
 
@@ -15,6 +16,7 @@ namespace AweDev.PackageHub.Editor
 			string repositoryRoot,
 			Dictionary<string, string> stagedContents,
 			Dictionary<string, string> sourceContents,
+			IEnumerable<string> deletedPaths,
 			IReadOnlyList<string> changedPackageIds,
 			IReadOnlyList<string> ignoredPackageIds,
 			string commitBlockReason)
@@ -22,26 +24,38 @@ namespace AweDev.PackageHub.Editor
 			RepositoryRoot = repositoryRoot;
 			_stagedContents = stagedContents;
 			_sourceContents = sourceContents;
+			_deletedPaths = new HashSet<string>(deletedPaths, StringComparer.OrdinalIgnoreCase);
 			ChangedPackageIds = changedPackageIds;
 			IgnoredPackageIds = ignoredPackageIds;
 			CommitBlockReason = commitBlockReason;
 		}
 
 		public string RepositoryRoot { get; }
-		public IReadOnlyCollection<string> ChangedPaths => _stagedContents.Keys;
+		public IReadOnlyCollection<string> ChangedPaths => _stagedContents.Keys
+			.Concat(_deletedPaths)
+			.OrderBy(path => path, StringComparer.Ordinal)
+			.ToArray();
 		public IReadOnlyList<string> ChangedPackageIds { get; }
 		public IReadOnlyList<string> IgnoredPackageIds { get; }
 		public string CommitBlockReason { get; }
 
 		public PackageHubCommandResult GetDiff(string relativePath, bool staged)
 		{
-			return _stagedContents.TryGetValue(relativePath, out string content)
-				? PackageHubGitClient.GetContentDiff(RepositoryRoot, relativePath, content)
-				: new PackageHubCommandResult
-				{
-					ExitCode = 1,
-					StandardError = $"[Package Hub] Consumer file is outside the approved change plan: '{relativePath}'."
-				};
+			if (_stagedContents.TryGetValue(relativePath, out string content))
+			{
+				return PackageHubGitClient.GetContentDiff(RepositoryRoot, relativePath, content);
+			}
+
+			if (_deletedPaths.Contains(relativePath))
+			{
+				return PackageHubGitClient.GetDiff(RepositoryRoot, relativePath, staged);
+			}
+
+			return new PackageHubCommandResult
+			{
+				ExitCode = 1,
+				StandardError = $"[Package Hub] Consumer file is outside the approved change plan: '{relativePath}'."
+			};
 		}
 
 		public PackageHubCommandResult Commit(IReadOnlyList<string> selectedPaths, string message)
@@ -64,8 +78,27 @@ namespace AweDev.PackageHub.Editor
 			}
 
 			Dictionary<string, string> selectedContents = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+			List<string> selectedDeletions = new List<string>();
 			foreach (string selectedPath in selectedPaths)
 			{
+				if (_deletedPaths.Contains(selectedPath))
+				{
+					string deletedFullPath = Path.GetFullPath(Path.Combine(RepositoryRoot, selectedPath));
+					if (File.Exists(deletedFullPath) || Directory.Exists(deletedFullPath))
+					{
+						return Failure($"Consumer package file changed after review. Refresh before committing: '{selectedPath}'.");
+					}
+
+					PackageHubCommandResult head = PackageHubGitClient.GetFileAtHead(RepositoryRoot, selectedPath);
+					if (!head.IsSuccessful)
+					{
+						return Failure($"Consumer package deletion is no longer tracked at HEAD: '{selectedPath}'.");
+					}
+
+					selectedDeletions.Add(selectedPath);
+					continue;
+				}
+
 				if (!_stagedContents.TryGetValue(selectedPath, out string content))
 				{
 					return new PackageHubCommandResult
@@ -86,7 +119,11 @@ namespace AweDev.PackageHub.Editor
 				selectedContents[selectedPath] = content;
 			}
 
-			return PackageHubGitClient.CommitSelectedContents(RepositoryRoot, selectedContents, message);
+			return PackageHubGitClient.CommitSelectedContents(
+				RepositoryRoot,
+				selectedContents,
+				selectedDeletions,
+				message);
 		}
 
 		private static PackageHubCommandResult Failure(string message)
@@ -109,10 +146,26 @@ namespace AweDev.PackageHub.Editor
 			out PackageHubConsumerChangePlan plan,
 			out string failureReason)
 		{
+			return TryBuild(
+				ignoredPackageIds,
+				Array.Empty<string>(),
+				out plan,
+				out failureReason);
+		}
+
+		public static bool TryBuild(
+			IEnumerable<string> ignoredPackageIds,
+			IEnumerable<string> managedPackageIds,
+			out PackageHubConsumerChangePlan plan,
+			out string failureReason)
+		{
 			plan = null;
 			failureReason = null;
 			HashSet<string> ignoredIds = new HashSet<string>(
 				ignoredPackageIds?.Where(id => !string.IsNullOrWhiteSpace(id)) ?? Enumerable.Empty<string>(),
+				StringComparer.Ordinal);
+			HashSet<string> managedIds = new HashSet<string>(
+				managedPackageIds?.Where(id => !string.IsNullOrWhiteSpace(id)) ?? Enumerable.Empty<string>(),
 				StringComparer.Ordinal);
 
 			string projectRoot = PackageHubConsumerProject.ProjectRoot;
@@ -152,32 +205,127 @@ namespace AweDev.PackageHub.Editor
 				return false;
 			}
 
-			string commitBlockReason = null;
 			if (!PackageHubGitClient.TryGetStatus(repositoryRoot, out PackageHubGitStatus status, out failureReason))
 			{
 				return false;
 			}
 
+			IReadOnlyDictionary<string, string> deletionPackageIds = GetManagedPackageDeletionPaths(
+				status.Files,
+				projectRelativePath,
+				managedIds);
+			HashSet<string> deletedPackageIds = new HashSet<string>(deletionPackageIds.Values, StringComparer.Ordinal);
+			List<string> commitBlockReasons = new List<string>();
+			string deletionBlockReason = GetManagedPackageDeletionBlockReason(
+				deletedPackageIds,
+				ignoredIds,
+				changedIds);
+			if (!string.IsNullOrWhiteSpace(deletionBlockReason))
+			{
+				commitBlockReasons.Add(deletionBlockReason);
+			}
+
+			HashSet<string> plannedPaths = new HashSet<string>(deletionPackageIds.Keys, StringComparer.OrdinalIgnoreCase)
+			{
+				manifestPath,
+				lockPath
+			};
 			string[] stagedDependencyPaths = status.Files
 				.Where(file => file.IsStaged &&
-					(string.Equals(file.Path, manifestPath, StringComparison.OrdinalIgnoreCase) ||
-					 string.Equals(file.Path, lockPath, StringComparison.OrdinalIgnoreCase)))
+					plannedPaths.Contains(file.Path))
 				.Select(file => file.Path)
 				.ToArray();
 			if (stagedDependencyPaths.Length > 0)
 			{
-				commitBlockReason = "Unstage consumer dependency files before using the sanitized Project Update commit:\n" +
-					string.Join("\n", stagedDependencyPaths);
+				commitBlockReasons.Add(
+					"Unstage consumer project-update files before using the sanitized Project Update commit:\n" +
+					string.Join("\n", stagedDependencyPaths));
 			}
 
 			plan = new PackageHubConsumerChangePlan(
 				repositoryRoot,
 				stagedContents,
 				sourceContents,
+				deletionPackageIds.Keys,
 				changedIds.OrderBy(id => id, StringComparer.Ordinal).ToArray(),
 				ignoredChangedIds.OrderBy(id => id, StringComparer.Ordinal).ToArray(),
-				commitBlockReason);
+				commitBlockReasons.Count == 0 ? null : string.Join("\n\n", commitBlockReasons));
 			return true;
+		}
+
+		internal static IReadOnlyDictionary<string, string> GetManagedPackageDeletionPaths(
+			IEnumerable<PackageHubGitFile> files,
+			string projectRelativePath,
+			IEnumerable<string> managedPackageIds)
+		{
+			Dictionary<string, string> deletions = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+			string packagesRoot = NormalizeGitPath(Path.Combine(projectRelativePath ?? string.Empty, "Packages")).TrimEnd('/');
+			foreach (string packageId in managedPackageIds ?? Enumerable.Empty<string>())
+			{
+				if (string.IsNullOrWhiteSpace(packageId))
+				{
+					continue;
+				}
+
+				string packagePrefix = $"{packagesRoot}/{packageId}/";
+				string packageMetaPath = $"{packagesRoot}/{packageId}.meta";
+				foreach (PackageHubGitFile file in files ?? Enumerable.Empty<PackageHubGitFile>())
+				{
+					bool isDeletion = file != null && (file.IndexStatus == "D" || file.WorkTreeStatus == "D");
+					if (!isDeletion || string.IsNullOrWhiteSpace(file.Path))
+					{
+						continue;
+					}
+
+					if (file.Path.StartsWith(packagePrefix, StringComparison.OrdinalIgnoreCase) ||
+						string.Equals(file.Path, packageMetaPath, StringComparison.OrdinalIgnoreCase))
+					{
+						deletions[file.Path] = packageId;
+					}
+				}
+			}
+
+			return deletions;
+		}
+
+		internal static string GetManagedPackageDeletionBlockReason(
+			IEnumerable<string> deletedPackageIds,
+			IEnumerable<string> ignoredPackageIds,
+			IEnumerable<string> changedPackageIds)
+		{
+			HashSet<string> deletedIds = new HashSet<string>(
+				deletedPackageIds ?? Enumerable.Empty<string>(),
+				StringComparer.Ordinal);
+			HashSet<string> ignoredIds = new HashSet<string>(
+				ignoredPackageIds ?? Enumerable.Empty<string>(),
+				StringComparer.Ordinal);
+			HashSet<string> changedIds = new HashSet<string>(
+				changedPackageIds ?? Enumerable.Empty<string>(),
+				StringComparer.Ordinal);
+			List<string> reasons = new List<string>();
+			string[] localDeletionIds = deletedIds
+				.Where(ignoredIds.Contains)
+				.OrderBy(id => id, StringComparer.Ordinal)
+				.ToArray();
+			if (localDeletionIds.Length > 0)
+			{
+				reasons.Add(
+					"Return converted packages to Stable before committing their embedded-package removal:\n" +
+					string.Join("\n", localDeletionIds));
+			}
+
+			string[] unmatchedDeletionIds = deletedIds
+				.Where(id => !ignoredIds.Contains(id) && !changedIds.Contains(id))
+				.OrderBy(id => id, StringComparer.Ordinal)
+				.ToArray();
+			if (unmatchedDeletionIds.Length > 0)
+			{
+				reasons.Add(
+					"Embedded-package removals require a matching tagged dependency update before commit:\n" +
+					string.Join("\n", unmatchedDeletionIds));
+			}
+
+			return reasons.Count == 0 ? null : string.Join("\n\n", reasons);
 		}
 
 		internal static bool TrySanitizeDependencyFile(
