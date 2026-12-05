@@ -22,6 +22,8 @@ namespace AweDev.PackageHub.Editor
 
 		private readonly Dictionary<string, PackageHubPackageInspection> _packageInspections =
 			new Dictionary<string, PackageHubPackageInspection>(StringComparer.Ordinal);
+		private readonly Dictionary<string, PackageConfigurationDraft> _packageConfigurationDrafts =
+			new Dictionary<string, PackageConfigurationDraft>(StringComparer.Ordinal);
 		private readonly List<NavigationEntry> _navigationEntries = new List<NavigationEntry>();
 		private readonly List<NavigationEntry> _packageNavigationEntries = new List<NavigationEntry>();
 		private readonly List<NavigationEntry> _projectNavigationEntries = new List<NavigationEntry>();
@@ -41,6 +43,7 @@ namespace AweDev.PackageHub.Editor
 		private bool _inspectionPending;
 		private bool _inspectionRefreshPending;
 		private bool _hasInspectionResult;
+		private bool _suppressFocusRefresh;
 		private bool _suppressNavigationSelection;
 		private Button _settingsButton;
 		private Button _operationLogButton;
@@ -75,6 +78,11 @@ namespace AweDev.PackageHub.Editor
 
 		private void OnFocus()
 		{
+			if (_suppressFocusRefresh)
+			{
+				return;
+			}
+
 			if (_packageNavigationList != null)
 			{
 				if (_releaseView != null)
@@ -99,7 +107,7 @@ namespace AweDev.PackageHub.Editor
 				}
 				else
 				{
-					RefreshAll(false);
+					RequestInspectionRefresh();
 				}
 			}
 		}
@@ -602,6 +610,7 @@ namespace AweDev.PackageHub.Editor
 			{
 				repositorySetting.InstallTag = package.InstallTag;
 			}
+			PackageConfigurationDraft configurationDraft = GetOrCreatePackageConfigurationDraft(package.Id, repositorySetting);
 
 			_detailSubtitle.text = package.Id;
 			bool requiresAttention = state.Mode == PackageHubMode.AttentionRequired ||
@@ -615,17 +624,30 @@ namespace AweDev.PackageHub.Editor
 			_detailContent.Add(packageCard);
 
 			VisualElement repositoryCard = CreateCard("Package configuration");
-			TextField installVersionField = AddTextField(repositoryCard, "Install version", repositorySetting.InstallTag);
+			TextField installVersionField = AddTextField(repositoryCard, "Install version", configurationDraft.InstallTag);
 			installVersionField.tooltip = "The version tag installed by Stable mode, for example v0.1.0.";
+			installVersionField.RegisterValueChangedCallback(change => configurationDraft.InstallTag = change.newValue);
 			TextField localPathField = null;
-			localPathField = AddPathField(repositoryCard, "Local repository", repositorySetting.LocalPath, () =>
+			localPathField = AddPathField(repositoryCard, "Local repository", configurationDraft.LocalPath, () =>
 			{
-				string selectedPath = EditorUtility.OpenFolderPanel("Select package repository", repositorySetting.LocalPath, string.Empty);
-				if (!string.IsNullOrWhiteSpace(selectedPath))
+				_suppressFocusRefresh = true;
+				try
 				{
-					localPathField.value = selectedPath;
+					string selectedPath = EditorUtility.OpenFolderPanel(
+						"Select package repository",
+						localPathField.value,
+						string.Empty);
+					if (!string.IsNullOrWhiteSpace(selectedPath))
+					{
+						localPathField.value = selectedPath;
+					}
+				}
+				finally
+				{
+					rootVisualElement.schedule.Execute(() => _suppressFocusRefresh = false);
 				}
 			});
+			localPathField.RegisterValueChangedCallback(change => configurationDraft.LocalPath = change.newValue);
 			Button saveButton = new Button(() => SavePackageConfiguration(
 				package,
 				repositorySetting,
@@ -1020,8 +1042,27 @@ namespace AweDev.PackageHub.Editor
 				return;
 			}
 
+			_packageConfigurationDrafts.Remove(package.Id);
 			SetTransientMessage($"Saved settings for {package.DisplayName}.");
 			RefreshAll(false);
+		}
+
+		private PackageConfigurationDraft GetOrCreatePackageConfigurationDraft(
+			string packageId,
+			PackageHubRepositorySetting repositorySetting)
+		{
+			if (_packageConfigurationDrafts.TryGetValue(packageId, out PackageConfigurationDraft draft))
+			{
+				return draft;
+			}
+
+			draft = new PackageConfigurationDraft
+			{
+				InstallTag = repositorySetting.InstallTag,
+				LocalPath = repositorySetting.LocalPath
+			};
+			_packageConfigurationDrafts.Add(packageId, draft);
+			return draft;
 		}
 
 		private void DrawGitSummary(VisualElement card, string packageId)
@@ -1339,6 +1380,12 @@ namespace AweDev.PackageHub.Editor
 			public IReadOnlyList<string> IgnoredPackageIds { get; }
 			public IReadOnlyList<string> ChangedPackageIds { get; }
 			public bool IsProjectUpdate => Package == null;
+		}
+
+		private sealed class PackageConfigurationDraft
+		{
+			public string InstallTag;
+			public string LocalPath;
 		}
 	}
 }
