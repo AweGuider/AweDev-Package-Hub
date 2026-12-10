@@ -613,6 +613,25 @@ namespace AweDev.PackageHub.Editor
 			PackageConfigurationDraft configurationDraft = GetOrCreatePackageConfigurationDraft(package.Id, repositorySetting);
 
 			_detailSubtitle.text = package.Id;
+			if (!PackageHubReleaseStateStore.TryLoad(package.Id, null, package.SupportedUnityVersions, out var release, out string releaseFailure))
+			{
+				AddStatusCard("Release state", releaseFailure, true);
+				return;
+			}
+
+			if (release.Execution?.IsActive == true)
+			{
+				if (PackageHubReleaseWorkflow.TryObserveConsumer(release, out _))
+				{
+					_detailContent.Add(new Button(OpenConsumerReview) { text = "Review Project Update" });
+				}
+				else
+				{
+					_detailContent.Add(new Button(() => OpenRelease(package, repositorySetting)) { text = "Continue Release" });
+				}
+				return;
+			}
+
 			bool requiresAttention = state.Mode == PackageHubMode.AttentionRequired ||
 				state.Mode == PackageHubMode.EmbeddedCopy ||
 				state.Mode == PackageHubMode.Unavailable;
@@ -713,7 +732,7 @@ namespace AweDev.PackageHub.Editor
 					AddSecondaryAction(actions, "Return To Stable", () => UseStable(package, repositorySetting));
 				}
 
-				if (gitStatus != null && gitStatus.IsClean && gitStatus.Ahead == 0 && gitStatus.Behind == 0)
+				if (gitStatus != null && gitStatus.IsClean && gitStatus.Branch == package.DevelopmentBranch)
 				{
 					AddSecondaryAction(actions, "Prepare Release", () => OpenRelease(package, repositorySetting));
 				}
@@ -997,7 +1016,28 @@ namespace AweDev.PackageHub.Editor
 				repositorySetting.LocalPath,
 				repositorySetting.ReleaseVersion,
 				CloseRelease,
-				version => SaveReleaseVersion(package, repositorySetting, version));
+				version => SaveReleaseVersion(package, repositorySetting, version),
+				() => OpenReview(
+					repositorySetting.LocalPath, $"{package.DisplayName} release preparation",
+					new[] { "package.json", "CHANGELOG.md" }, package.DisplayName, package.Id,
+					onRepositoryChanged: succeeded =>
+					{
+						if (succeeded)
+						{
+							EditorApplication.delayCall += () =>
+							{
+								if (this != null)
+								{
+									OpenRelease(package, repositorySetting);
+								}
+							};
+						}
+						else
+						{
+							RefreshNavigationState();
+						}
+					}),
+				OpenConsumerReview);
 			_detailContent.Add(_releaseView);
 		}
 
@@ -1276,7 +1316,18 @@ namespace AweDev.PackageHub.Editor
 				return;
 			}
 
-			rootVisualElement.schedule.Execute(() => RefreshAll(false));
+			rootVisualElement.schedule.Execute(() =>
+			{
+				if (_releaseView != null)
+				{
+					RefreshNavigationState();
+					_releaseView?.RefreshState();
+				}
+				else
+				{
+					RefreshAll(false);
+				}
+			});
 		}
 
 		private static string GetModeLabel(PackageHubMode mode)

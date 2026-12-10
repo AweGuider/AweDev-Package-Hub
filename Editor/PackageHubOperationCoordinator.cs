@@ -155,6 +155,12 @@ namespace AweDev.PackageHub.Editor
 			string tag,
 			out string failureReason)
 		{
+			return TryUseStable(package, tag, null, out failureReason);
+		}
+
+		internal static bool TryUseStable(
+			PackageHubPackageDefinition package, string tag, string expectedRevision, out string failureReason)
+		{
 			if (!TryValidateUseStable(package, tag, out failureReason))
 			{
 				return false;
@@ -165,7 +171,8 @@ namespace AweDev.PackageHub.Editor
 				$"{package.GitUrl}#{tag}",
 				PackageHubMode.Stable,
 				null,
-				out failureReason);
+				out failureReason,
+				expectedRevision);
 		}
 
 		public static bool TryValidateUseLocal(
@@ -242,7 +249,8 @@ namespace AweDev.PackageHub.Editor
 			string identifier,
 			PackageHubMode expectedMode,
 			string previousIdentifier,
-			out string failureReason)
+			out string failureReason,
+			string expectedRevision = null)
 		{
 			try
 			{
@@ -253,6 +261,7 @@ namespace AweDev.PackageHub.Editor
 					Identifier = identifier,
 					PreviousIdentifier = previousIdentifier,
 					ExpectedMode = expectedMode.ToString(),
+					ExpectedRevision = expectedRevision,
 					StartedUtc = DateTime.UtcNow.ToString("O")
 				};
 				SaveOperation();
@@ -275,7 +284,7 @@ namespace AweDev.PackageHub.Editor
 		{
 			if (_addRequest != null && _addRequest.IsCompleted)
 			{
-				if (_addRequest.Status == StatusCode.Success)
+				if (_addRequest.Status == StatusCode.Success && MatchesExpectedRevision(_operation, _addRequest.Result))
 				{
 					LastMessage = $"Resolved '{_operation.PackageId}' as {_operation.ExpectedMode}.";
 					UpdateManagedConsumerState(_operation);
@@ -283,7 +292,7 @@ namespace AweDev.PackageHub.Editor
 				}
 				else
 				{
-					LastMessage = $"[Package Hub] Package Manager failed for '{_operation.PackageId}': {_addRequest.Error?.message}";
+					LastMessage = $"[Package Hub] Package Manager failed for '{_operation.PackageId}': {_addRequest.Error?.message ?? "The result did not match the requested Git revision."}";
 					PackageHubOperationLog.Append("package switch failed", _operation.PackageId, 1, LastMessage);
 				}
 
@@ -299,10 +308,12 @@ namespace AweDev.PackageHub.Editor
 				if (completedRequest.Status == StatusCode.Success)
 				{
 					PackageHubPackageState state = GetPackageState(_operation.PackageId);
-					LastMessage = state.Mode.ToString() == _operation.ExpectedMode
+					bool recovered = state.Mode.ToString() == _operation.ExpectedMode && MatchesExpectedRevision(
+						_operation, completedRequest.Result.FirstOrDefault(package => package.name == _operation.PackageId));
+					LastMessage = recovered
 						? $"Recovered completed operation for '{_operation.PackageId}'."
 						: $"[Package Hub] Interrupted operation for '{_operation.PackageId}' requires attention. Current mode: {state.Mode}.";
-					if (state.Mode.ToString() == _operation.ExpectedMode)
+					if (recovered)
 					{
 						UpdateManagedConsumerState(_operation);
 					}
@@ -315,6 +326,14 @@ namespace AweDev.PackageHub.Editor
 				ClearOperation();
 				StateChanged?.Invoke();
 			}
+		}
+
+		private static bool MatchesExpectedRevision(PackageHubOperationState operation, UnityEditor.PackageManager.PackageInfo resolved)
+		{
+			return string.IsNullOrEmpty(operation.ExpectedRevision) ||
+				(resolved?.source == PackageSource.Git && resolved.git?.hash == operation.ExpectedRevision &&
+				 PackageHubConsumerProject.TryGetDependencyIdentifier(operation.PackageId, out string identifier, out _) &&
+				 identifier == operation.Identifier);
 		}
 
 		private static bool TryValidateLocalPackage(
@@ -479,7 +498,7 @@ namespace AweDev.PackageHub.Editor
 			}
 
 			Directory.CreateDirectory(directory);
-			File.WriteAllText(operationPath, JsonUtility.ToJson(_operation, true));
+			PackageHubReleaseStateStore.WriteAtomically(operationPath, JsonUtility.ToJson(_operation, true));
 		}
 
 		private static void ClearOperation()
@@ -528,6 +547,7 @@ namespace AweDev.PackageHub.Editor
 			public string Identifier;
 			public string PreviousIdentifier;
 			public string ExpectedMode;
+			public string ExpectedRevision;
 			public string StartedUtc;
 		}
 	}

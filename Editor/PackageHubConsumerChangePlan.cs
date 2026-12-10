@@ -512,6 +512,30 @@ namespace AweDev.PackageHub.Editor
 			return ids;
 		}
 
+		internal static bool MatchesGitLock(string id, string identifier, string commit)
+		{
+			try
+			{
+				string json = File.ReadAllText(Path.Combine(PackageHubConsumerProject.ProjectRoot, "Packages/packages-lock.json"));
+				return TryParseDependencies(json, out Dictionary<string, JsonProperty> dependencies, out _) &&
+					dependencies.TryGetValue(id, out JsonProperty property) &&
+					UnityEngine.JsonUtility.FromJson<GitLockEntry>(json.Substring(property.ValueStart, property.ValueLength)) is GitLockEntry entry &&
+					entry.source == "git" && entry.version == identifier && entry.hash == commit;
+			}
+			catch (Exception)
+			{
+				return false;
+			}
+		}
+
+		[Serializable]
+		private sealed class GitLockEntry
+		{
+			public string source = null;
+			public string version = null;
+			public string hash = null;
+		}
+
 		private static bool TryParseDependencies(
 			string json,
 			out Dictionary<string, JsonProperty> properties,

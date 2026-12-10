@@ -635,7 +635,7 @@ namespace AweDev.PackageHub.Editor
 
 			AddReleaseCheck(
 				plan,
-				hasUpstream && status.Behind == 0 && status.Ahead == 0,
+				hasUpstream,
 				"Development upstream",
 				hasUpstream
 					? $"'{status.Branch}' is ahead {status.Ahead} and behind {status.Behind} relative to '{status.Upstream}'."
@@ -675,6 +675,9 @@ namespace AweDev.PackageHub.Editor
 			}
 
 			AddReleaseCheck(plan, remoteTagAvailable, "Remote tag", remoteTagDetail);
+			bool releaseRefsReady = TryReadReleaseRefs(package, repositoryRoot, plan.RemoteName, plan.Tag, out ReleaseRefs refs, out string refsFailure);
+			AddReleaseCheck(plan, releaseRefsReady && CanFastForwardRelease(repositoryRoot, refs), "Live release refs",
+				refsFailure ?? "Both live branches must be ancestors of the local development commit.");
 			failureReason = null;
 			return true;
 		}
@@ -773,6 +776,142 @@ namespace AweDev.PackageHub.Editor
 				isValid ? 0 : 1,
 				report);
 			return isValid;
+		}
+
+		internal sealed class ReleaseRefs
+		{
+			public string Dev;
+			public string LocalMain;
+			public string RemoteDev;
+			public string RemoteMain;
+			public string LocalTag;
+			public string RemoteTag;
+		}
+
+		internal static bool TryReadReleaseRefs(
+			PackageHubPackageDefinition package, string root, string remote, string tag, out ReleaseRefs refs, out string failure)
+		{
+			refs = null;
+			failure = "Configure the development upstream and a single fetch and push endpoint matching the package catalog.";
+			if (string.IsNullOrEmpty(remote) || remote.StartsWith("-", StringComparison.Ordinal) || string.IsNullOrEmpty(package.GitUrl))
+			{
+				return false;
+			}
+
+			string Normalize(string url) => url.Trim().TrimEnd('/').Replace("git+https://", "https://");
+			string catalogUrl = Normalize(package.GitUrl);
+			PackageHubCommandResult fetchUrl = RunGit(root, new[] { "remote", "get-url", "--all", remote });
+			PackageHubCommandResult pushUrl = RunGit(root, new[] { "remote", "get-url", "--push", "--all", remote });
+			string devRef = $"refs/heads/{package.DevelopmentBranch}";
+			string mainRef = $"refs/heads/{package.ReleaseBranch}";
+			string tagRef = $"refs/tags/{tag}";
+			PackageHubCommandResult upstream = RunGit(root, new[] { "rev-parse", "--symbolic-full-name", $"{package.DevelopmentBranch}@{{upstream}}" });
+			if (!fetchUrl.IsSuccessful || !pushUrl.IsSuccessful || !upstream.IsSuccessful ||
+				Normalize(fetchUrl.StandardOutput) != catalogUrl || Normalize(pushUrl.StandardOutput) != catalogUrl ||
+				upstream.StandardOutput != $"refs/remotes/{remote}/{package.DevelopmentBranch}")
+			{
+				return false;
+			}
+
+			PackageHubCommandResult local = RunGit(root, new[] { "show-ref" });
+			PackageHubCommandResult live = RunGit(root, new[] { "ls-remote", "--refs", "--", remote, devRef, mainRef, tagRef });
+			if (!local.IsSuccessful || !live.IsSuccessful)
+			{
+				failure = $"Could not read release refs. {local.StandardError} {live.CombinedOutput}";
+				return false;
+			}
+
+			string ReadRef(string output, string reference)
+			{
+				string[] row = output.Split('\n').Select(line => line.Trim().Split(new[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries))
+					.FirstOrDefault(fields => fields.Length == 2 && fields[1] == reference);
+				return row?[0];
+			}
+
+			refs = new ReleaseRefs
+			{
+				Dev = ReadRef(local.StandardOutput, devRef),
+				LocalMain = ReadRef(local.StandardOutput, mainRef),
+				LocalTag = ReadRef(local.StandardOutput, tagRef),
+				RemoteDev = ReadRef(live.StandardOutput, devRef),
+				RemoteMain = ReadRef(live.StandardOutput, mainRef),
+				RemoteTag = ReadRef(live.StandardOutput, tagRef)
+			};
+			if (refs.Dev == null || refs.LocalMain == null || refs.RemoteDev == null || refs.RemoteMain == null)
+			{
+				failure = "A required local or remote release branch is missing.";
+				return false;
+			}
+
+			failure = null;
+			return true;
+		}
+
+		internal static bool CanFastForwardRelease(string root, ReleaseRefs refs)
+		{
+			return new[] { refs.LocalMain, refs.RemoteMain, refs.RemoteDev }.All(previous =>
+				RunGit(root, new[] { "merge-base", "--is-ancestor", previous, refs.Dev }).IsSuccessful);
+		}
+
+		internal static string DescribeOutgoingRelease(string root, ReleaseRefs refs)
+		{
+			PackageHubCommandResult result = RunGit(root, new[] { "log", "--format=%h %s", $"{refs.RemoteDev}..{refs.Dev}" });
+			return result.CombinedOutput;
+		}
+
+		internal static bool HasReleaseGitOperation(string root)
+		{
+			return new[] { "MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD" }.Any(name =>
+				RunGit(root, new[] { "rev-parse", "-q", "--verify", name }).IsSuccessful) ||
+				GitStateDirectoryExists(root, "rebase-merge") || GitStateDirectoryExists(root, "rebase-apply");
+		}
+
+		internal static bool IsReviewedReleaseCommit(PackageHubReleaseExecution release, string commit)
+		{
+			PackageHubCommandResult changed = RunGit(release.Root, new[] { "diff", "--name-only", release.PreparationHead, commit, "--" });
+			return RunGit(release.Root, new[] { "merge-base", "--is-ancestor", release.PreparationHead, commit }).IsSuccessful &&
+				changed.IsSuccessful && changed.StandardOutput.Split('\n').Select(path => path.Trim())
+					.All(path => path == "package.json" || path == "CHANGELOG.md") &&
+				changed.StandardOutput.Split('\n').Any(path => path.Trim() == "package.json");
+		}
+
+		internal static bool CanCreateLightweightReleaseTag(string root)
+		{
+			PackageHubCommandResult setting = RunGit(root, new[] { "config", "--bool", "--get", "tag.gpgSign" });
+			return setting.ExitCode == 1 || (setting.IsSuccessful && setting.StandardOutput == "false");
+		}
+
+		internal static PackageHubCommandResult ExecuteReleaseGitStep(PackageHubReleaseExecution release)
+		{
+			string devRef = $"refs/heads/{release.DevBranch}";
+			string mainRef = $"refs/heads/{release.MainBranch}";
+			string tagRef = $"refs/tags/{release.Tag}";
+			string[] arguments;
+			switch (release.Step)
+			{
+				case PackageHubReleaseStep.PushDev:
+					arguments = new[] { "-c", "push.followTags=false", "push", "--porcelain", "--", release.Remote, $"{release.Commit}:{devRef}" };
+					break;
+				case PackageHubReleaseStep.FastForwardMain:
+					arguments = new[] { "fetch", "--no-tags", "--no-prune", "--no-recurse-submodules", "--no-write-fetch-head",
+						"--", ".", $"{release.Commit}:{mainRef}" };
+					break;
+				case PackageHubReleaseStep.PushMain:
+					arguments = new[] { "-c", "push.followTags=false", "push", "--porcelain", "--", release.Remote, $"{release.Commit}:{mainRef}" };
+					break;
+				case PackageHubReleaseStep.CreateTag:
+					arguments = new[] { "tag", "--", release.Tag, release.Commit };
+					break;
+				case PackageHubReleaseStep.PushTag:
+					arguments = new[] { "-c", "push.followTags=false", "push", "--porcelain", "--", release.Remote, $"{release.Commit}:{tagRef}" };
+					break;
+				default:
+					return Failure("Invalid release Git checkpoint.");
+			}
+
+			PackageHubCommandResult result = RunGit(release.Root, arguments);
+			PackageHubOperationLog.Append($"release {release.Step}", release.Root, result.ExitCode, result.CombinedOutput);
+			return result;
 		}
 
 		private static PackageHubCommandResult RunGit(

@@ -31,12 +31,13 @@ namespace AweDev.PackageHub.Editor
 		public int Version = 1;
 		public string PackageId;
 		public string Tag;
+		public PackageHubReleaseExecution Execution;
 		public List<PackageHubValidationRecord> Validations = new List<PackageHubValidationRecord>();
 	}
 
 	internal static class PackageHubReleaseStateStore
 	{
-		private const int CurrentVersion = 1;
+		private const int CurrentVersion = 2;
 		private const string RelativeDirectory = "Library/AweDev/PackageHub/releases";
 
 		public static bool TryLoad(
@@ -57,7 +58,29 @@ namespace AweDev.PackageHub.Editor
 			try
 			{
 				PackageHubReleaseState loaded = JsonUtility.FromJson<PackageHubReleaseState>(File.ReadAllText(path));
-				if (loaded == null || loaded.Version != CurrentVersion || loaded.PackageId != packageId || loaded.Tag != tag)
+				if (loaded == null || (loaded.Version != 1 && loaded.Version != CurrentVersion) || loaded.PackageId != packageId)
+				{
+					failureReason = $"[Package Hub] Invalid release state at {path}.";
+					return false;
+				}
+
+				// Unity can deserialize a missing inline serializable field as an empty object.
+				PackageHubReleaseExecution execution = loaded.Execution;
+				if (loaded.Version == 1 || (execution != null && string.IsNullOrEmpty(execution.Root) &&
+					string.IsNullOrEmpty(execution.PreparationHead) && string.IsNullOrEmpty(execution.ConfirmedUtc) &&
+					execution.Step == PackageHubReleaseStep.Review))
+				{
+					loaded.Execution = null;
+				}
+				else if (execution != null && (string.IsNullOrEmpty(execution.Root) ||
+					string.IsNullOrEmpty(execution.PreparationHead) || execution.Tag != loaded.Tag ||
+					!Enum.IsDefined(typeof(PackageHubReleaseStep), execution.Step)))
+				{
+					failureReason = $"[Package Hub] Invalid release checkpoint at '{path}'.";
+					return false;
+				}
+
+				if (loaded.Tag != tag && loaded.Execution?.IsActive != true)
 				{
 					return true;
 				}
@@ -98,13 +121,34 @@ namespace AweDev.PackageHub.Editor
 				state.Version = CurrentVersion;
 				string path = GetPath(state.PackageId);
 				Directory.CreateDirectory(Path.GetDirectoryName(path));
-				File.WriteAllText(path, JsonUtility.ToJson(state, true));
+				WriteAtomically(path, JsonUtility.ToJson(state, true));
 				return true;
 			}
 			catch (Exception exception)
 			{
 				failureReason = $"[Package Hub] Could not save release state for '{state.PackageId}': {exception.Message}";
 				return false;
+			}
+		}
+
+		internal static void WriteAtomically(string path, string content)
+		{
+			string temporaryPath = $"{path}.{Guid.NewGuid():N}.tmp";
+			try
+			{
+				File.WriteAllText(temporaryPath, content);
+				if (File.Exists(path))
+				{
+					File.Replace(temporaryPath, path, null);
+				}
+				else
+				{
+					File.Move(temporaryPath, path);
+				}
+			}
+			finally
+			{
+				File.Delete(temporaryPath);
 			}
 		}
 

@@ -1,5 +1,8 @@
 using System;
+using System.IO;
 using System.Linq;
+
+using UnityEditor;
 
 using UnityEngine;
 using UnityEngine.UIElements;
@@ -10,6 +13,8 @@ namespace AweDev.PackageHub.Editor
 	{
 		private readonly Action _onBack;
 		private readonly Action<string> _onReleaseVersionChanged;
+		private readonly Action _onReview;
+		private readonly Action _onProjectUpdate;
 		private readonly PackageHubPackageDefinition _package;
 		private readonly string _repositoryPath;
 		private readonly VisualElement _content;
@@ -22,13 +27,17 @@ namespace AweDev.PackageHub.Editor
 			string repositoryPath,
 			string releaseVersion,
 			Action onBack,
-			Action<string> onReleaseVersionChanged)
+			Action<string> onReleaseVersionChanged,
+			Action onReview,
+			Action onProjectUpdate)
 		{
 			_package = package;
 			_repositoryPath = repositoryPath;
 			_releaseVersion = releaseVersion;
 			_onBack = onBack;
 			_onReleaseVersionChanged = onReleaseVersionChanged;
+			_onReview = onReview;
+			_onProjectUpdate = onProjectUpdate;
 
 			AddToClassList("package-hub-release");
 			VisualElement header = new VisualElement();
@@ -60,6 +69,17 @@ namespace AweDev.PackageHub.Editor
 		{
 			_content.Clear();
 			SetMessage(null, false);
+			if (!PackageHubReleaseStateStore.TryLoad(_package.Id, null, _package.SupportedUnityVersions, out var saved, out string loadFailure))
+			{
+				SetMessage(loadFailure, true);
+				return;
+			}
+
+			if (saved.Execution?.IsActive == true)
+			{
+				DrawExecution(saved);
+				return;
+			}
 			if (!PackageHubGitClient.TryGetRepositoryRoot(_repositoryPath, out string repositoryRoot, out string repositoryFailure))
 			{
 				SetMessage(repositoryFailure, true);
@@ -107,11 +127,20 @@ namespace AweDev.PackageHub.Editor
 			}
 
 			DrawValidation(releaseState);
-			bool validationReady = releaseState.Validations.All(record =>
-				record.Status == PackageHubValidationStatus.Passed || record.OverrideApproved);
+			bool validationReady = PackageHubReleaseWorkflow.HasValidations(releaseState);
 			if (plan.IsReady && validationReady)
 			{
-				DrawReleasePlan(plan);
+				AddAction(_content, "Prepare Version", () =>
+				{
+					if (PackageHubReleaseWorkflow.TryPrepare(_package, _repositoryPath, releaseState, plan.ReleaseVersion, out string failure))
+					{
+						_onReview();
+					}
+					else
+					{
+						SetMessage(PackageHubOperationLog.Sanitize(failure), true);
+					}
+				});
 			}
 			else
 			{
@@ -229,7 +258,7 @@ namespace AweDev.PackageHub.Editor
 				evidence.AddToClassList("package-hub-muted-text");
 				text.Add(evidence);
 				row.Add(text);
-				if (record.Status != PackageHubValidationStatus.Passed)
+				if (record.Status == PackageHubValidationStatus.NotRun)
 				{
 					Toggle overrideToggle = new Toggle("Override")
 					{
@@ -268,27 +297,112 @@ namespace AweDev.PackageHub.Editor
 			RefreshState();
 		}
 
-		private void DrawReleasePlan(PackageHubReleasePlan plan)
+		private void DrawExecution(PackageHubReleaseState state)
 		{
-			VisualElement card = CreateCard("Final release plan");
-			string[] steps =
+			PackageHubReleaseExecution release = state.Execution;
+			VisualElement card = CreateCard($"Release {release.Tag}");
+			AddInfoRow(card, "Repository", release.Root);
+			AddInfoRow(card, "Remote", $"{release.Remote} · {release.GitUrl}");
+			AddInfoRow(card, "Next checkpoint", release.Step.ToString());
+			_content.Add(card);
+			if (release.Step == PackageHubReleaseStep.Review)
 			{
-				$"1. Prepare package.json for {plan.ReleaseVersion} and return it to Review & Commit.",
-				$"2. Push the prepared '{_package.DevelopmentBranch}' commit.",
-				$"3. Fast-forward and push '{_package.ReleaseBranch}'.",
-				$"4. Create and push lightweight tag '{plan.Tag}'.",
-				$"5. Switch this project to Git tag '{plan.Tag}'.",
-				"6. Review the consumer manifest and lock file as a separate Project Update commit."
-			};
-			foreach (string step in steps)
-			{
-				Label row = new Label(step);
-				row.AddToClassList("package-hub-release-plan-step");
-				card.Add(row);
+				DrawValidation(state);
+				string changelog = Path.Combine(release.Root, "CHANGELOG.md");
+				if (File.Exists(changelog))
+				{
+					AddAction(card, "Open Changelog", () => UnityEditorInternal.InternalEditorUtility.OpenFileAtLineExternal(changelog, 1));
+				}
+
+				if (!PackageHubReleaseWorkflow.TryBuildConfirmation(_package, _repositoryPath, state, out var refs, out string failure))
+				{
+					SetMessage(PackageHubOperationLog.Sanitize(failure), true);
+					AddAction(card, "Review & Commit", () =>
+					{
+						if (PackageHubReleaseWorkflow.TryWritePreparedVersion(_package, _repositoryPath, release, out string preparationFailure))
+						{
+							_onReview();
+						}
+						else
+						{
+							SetMessage(PackageHubOperationLog.Sanitize(preparationFailure), true);
+						}
+					});
+					return;
+				}
+
+				string description =
+					$"Commit {refs.Dev}\n\n1. Push {release.DevBranch} to {release.Remote} (was {refs.RemoteDev}).\n" +
+					$"2. Fast-forward local {release.MainBranch} (was {refs.LocalMain}).\n" +
+					$"3. Push {release.MainBranch} to {release.Remote} (was {refs.RemoteMain}).\n" +
+					$"4. Create lightweight tag {release.Tag}.\n5. Push {release.Tag} to {release.Remote}.\n" +
+					$"6. Switch this consumer to {release.Identifier}.\n7. Review Project Update separately.\n\n" +
+					$"Outgoing commits\n{PackageHubGitClient.DescribeOutgoingRelease(release.Root, refs)}";
+				AddMutedText(card, PackageHubOperationLog.Sanitize(description));
+				AddAction(card, "Confirm and Publish", () =>
+				{
+					if (!EditorUtility.DisplayDialog($"Publish {release.Tag}?", PackageHubOperationLog.Sanitize(description), "Publish", "Cancel"))
+					{
+						return;
+					}
+
+					if (!PackageHubReleaseWorkflow.TryConfirm(_package, _repositoryPath, state, refs, out string confirmFailure))
+					{
+						SetMessage(PackageHubOperationLog.Sanitize(confirmFailure), true);
+						return;
+					}
+
+					RunExecution(state);
+				});
+				return;
 			}
 
-			AddMutedText(card, "The plan is ready. Publication remains unavailable until the final release-execution checkpoint is implemented.");
-			_content.Add(card);
+			AddInfoRow(card, "Commit", release.Commit);
+			string completed = string.Join(", ", new[] { "dev pushed", "local main advanced", "main pushed", "local tag created", "tag pushed" }
+				.Take((int)release.Step - (int)PackageHubReleaseStep.PushDev));
+			AddMutedText(card, completed.Length > 0 ? $"Verified checkpoints: {completed}." : "Publication is pending.");
+			if (release.Step == PackageHubReleaseStep.SwitchConsumer && PackageHubReleaseWorkflow.TryObserveConsumer(state, out _))
+			{
+				AddAction(card, "Review Project Update", _onProjectUpdate);
+				return;
+			}
+
+			if (release.LastFailure != null)
+			{
+				SetMessage(release.LastFailure, true);
+			}
+			else if (release.Step == PackageHubReleaseStep.SwitchConsumer && release.Attempted)
+			{
+				SetMessage(PackageHubOperationCoordinator.LastMessage, false);
+			}
+
+			Button resume = AddAction(card, "Resume Release", () => RunExecution(state));
+			resume.SetEnabled(!PackageHubOperationCoordinator.IsBusy);
+		}
+
+		private void RunExecution(PackageHubReleaseState state)
+		{
+			if (!PackageHubReleaseWorkflow.TryRun(_package, _repositoryPath, state, out string failure))
+			{
+				RefreshState();
+				SetMessage(PackageHubOperationLog.Sanitize(failure), true);
+				return;
+			}
+
+			if (state.Execution.Step == PackageHubReleaseStep.ProjectUpdate)
+			{
+				_onProjectUpdate();
+				return;
+			}
+
+			RefreshState();
+		}
+
+		private static Button AddAction(VisualElement parent, string label, Action action)
+		{
+			Button button = new Button(action) { text = label };
+			parent.Add(button);
+			return button;
 		}
 
 		private static string GetValidationStatus(PackageHubValidationStatus status)

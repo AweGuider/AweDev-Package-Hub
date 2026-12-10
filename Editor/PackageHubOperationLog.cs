@@ -47,7 +47,7 @@ namespace AweDev.PackageHub.Editor
 			}
 		}
 
-		private static string Sanitize(string value)
+		internal static string Sanitize(string value)
 		{
 			if (string.IsNullOrWhiteSpace(value))
 			{
