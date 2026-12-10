@@ -21,7 +21,7 @@ namespace AweDev.PackageHub.Editor
 		private readonly Button _commitButton;
 		private readonly TextField _commitMessage;
 		private readonly Label _contextLabel;
-		private readonly TextField _diff;
+		private readonly PackageHubSemanticDiffView _diff;
 		private readonly Label _diffTitle;
 		private readonly VisualElement _fileGroups;
 		private readonly Label _selectionLabel;
@@ -100,12 +100,7 @@ namespace AweDev.PackageHub.Editor
 			_diffTitle = new Label("Select a file to inspect");
 			_diffTitle.AddToClassList("package-hub-review-section-title");
 			diffPane.Add(_diffTitle);
-			_diff = new TextField
-			{
-				multiline = true,
-				isReadOnly = true
-			};
-			_diff.AddToClassList("package-hub-review-diff-text");
+			_diff = new PackageHubSemanticDiffView();
 			diffPane.Add(_diff);
 			splitView.Add(diffPane);
 			Add(splitView);
@@ -312,7 +307,7 @@ namespace AweDev.PackageHub.Editor
 			PackageHubCommandResult result = _getDiff != null
 				? _getDiff(file.Path, staged)
 				: PackageHubGitClient.GetDiff(_repositoryRoot, file.Path, staged);
-			_diff.value = result.IsSuccessful ? result.StandardOutput : result.CombinedOutput;
+			_diff.SetContent(result.IsSuccessful ? result.StandardOutput : result.CombinedOutput);
 		}
 
 		private void Commit()

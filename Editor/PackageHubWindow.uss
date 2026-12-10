@@ -359,8 +359,7 @@
     margin-left: 4px;
 }
 
-.package-hub-review-file-scroll,
-.package-hub-review-diff-text {
+.package-hub-review-file-scroll {
     flex-grow: 1;
 }
 
@@ -397,10 +396,6 @@
     white-space: nowrap;
     background-color: rgba(0, 0, 0, 0);
     border-width: 0;
-}
-
-.package-hub-review-diff-text .unity-text-input {
-    white-space: normal;
 }
 
 .package-hub-review-commit {
