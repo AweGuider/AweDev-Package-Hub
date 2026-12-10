@@ -1,26 +1,31 @@
 # AweDev Package Hub
 
-A private, editor-only Unity package for managing reusable UPM packages from one window.
+A Unity Editor package for installing, developing, and releasing reusable UPM packages. Open it through **Window > AweDev > Package Hub**.
 
-Open the Hub through `Window > AweDev > Package Hub`.
+Package Hub includes Audio and Level Sequence in its built-in catalog. It supports switching between tagged Git dependencies and local checkouts, reviewing and committing selected files, and releasing a package through confirmed, resumable Git steps. **Project Update** keeps consumer dependency commits separate from package repository commits.
 
-The first implementation supports:
+## Install from a Git tag
 
-- built-in AweDev packages and project-local custom entries;
-- Stable and Local Development dependency modes;
-- local repository status, explicit file review, commits, and normal pushes;
-- separate consumer dependency commits;
-- dry-run release validation and planning;
-- protection when stable package source is opened through Unity.
+Use Unity 2022.3 or later with Git installed. Choose a published Hub tag in the repository's [tag list](https://github.com/AweGuider/AweDev-Package-Hub/tags).
 
-The Hub never force-pushes, rewrites tags, bypasses hooks, stores credentials, or silently stages all changes.
+1. Open **Window > Package Manager** in the consuming project.
+2. Choose **+ > Add package from git URL** and enter the following URL with the published tag in place of `TAG`.
+3. Wait for Unity to finish importing the package, then open **Window > AweDev > Package Hub**.
 
-## Install for local development
-
-Add the repository as a local package through Unity Package Manager or add this dependency to the consuming project's manifest:
-
-```json
-"com.awedev.package-hub": "file:../../../com.awedev.package-hub"
+```text
+https://github.com/AweGuider/AweDev-Package-Hub.git#TAG
 ```
 
-The relative path depends on the consuming project's location.
+A shared consumer install should keep the tagged dependency and Unity's matching lock file entry together.
+
+## Add a custom package
+
+In the Hub, open **Settings > Add Package** and enter the package ID, display name, repository URL, and published install tag. The new entry appears in the package list. Select it and choose **Install Stable**.
+
+Use **Settings** to edit or remove a custom entry. The package ID identifies the entry. Removing a catalog entry leaves any installed dependency in the project.
+
+## Develop the Hub locally
+
+Clone the Hub repository. Close the Hub window before changing its source, then use **Window > Package Manager > + > Add package from disk** and select `package.json` from that checkout. After Unity finishes importing, reopen the Hub window.
+
+The local `file:` entry is temporary. To return to a shareable dependency, use **Add package from git URL** with a published Hub tag and let Unity resolve the dependency before reviewing the manifest and lock file.

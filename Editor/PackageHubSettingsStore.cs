@@ -83,7 +83,7 @@ namespace AweDev.PackageHub.Editor
 				}
 
 				Directory.CreateDirectory(directory);
-				File.WriteAllText(SettingsPath, JsonUtility.ToJson(settings, true));
+				PackageHubReleaseStateStore.WriteAtomically(SettingsPath, JsonUtility.ToJson(settings, true));
 				return true;
 			}
 			catch (Exception exception)

@@ -1,11 +1,15 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Text.RegularExpressions;
 
 namespace AweDev.PackageHub.Editor
 {
 	internal static class PackageHubCatalog
 	{
+		private static readonly Regex PackageIdPattern = new Regex(@"\A[a-z0-9][a-z0-9_-]*(?:\.[a-z0-9][a-z0-9_-]*)+\z",
+			RegexOptions.CultureInvariant);
+
 		private static readonly PackageHubPackageDefinition[] BuiltInPackages =
 		{
 			new PackageHubPackageDefinition
@@ -52,6 +56,95 @@ namespace AweDev.PackageHub.Editor
 			return packages;
 		}
 
+		internal static bool TrySaveCustomPackage(PackageHubPackageDefinition candidate, bool edit, out string failure)
+		{
+			if (!PackageHubSettingsStore.TryLoad(out PackageHubSettingsData settings, out failure))
+			{
+				return false;
+			}
+
+			int existingIndex = settings.CustomPackages.FindIndex(item => item?.Id == candidate.Id);
+			if (edit && existingIndex < 0)
+			{
+				failure = $"Custom package '{candidate.Id}' was removed. Reopen the catalog.";
+				return false;
+			}
+
+			HashSet<string> ids = new HashSet<string>(BuiltInPackages.Select(item => item.Id), StringComparer.Ordinal);
+			for (int index = 0; index < settings.CustomPackages.Count; index++)
+			{
+				PackageHubPackageDefinition item = settings.CustomPackages[index];
+				if (item != null && (!edit || index != existingIndex))
+				{
+					ids.Add(item.Id);
+				}
+			}
+
+			if (!TryValidateCustomPackage(candidate, ids, out failure) ||
+				!PackageHubConsumerProject.TryValidateInstallTag(candidate.InstallTag, out failure))
+			{
+				return false;
+			}
+
+			candidate.IsBuiltIn = false;
+			if (edit)
+			{
+				PackageHubPackageDefinition existing = settings.CustomPackages[existingIndex];
+				if (existing.GitUrl != candidate.GitUrl && !CanChangeRegistration(existing, out failure))
+				{
+					return false;
+				}
+
+				settings.CustomPackages[existingIndex] = candidate;
+			}
+			else
+			{
+				settings.CustomPackages.Add(candidate);
+			}
+
+			PackageHubSettingsStore.GetOrCreateRepositorySetting(settings, candidate.Id).InstallTag = candidate.InstallTag;
+			return PackageHubSettingsStore.TrySave(settings, out failure);
+		}
+
+		internal static bool TryRemoveCustomPackage(string id, out string failure)
+		{
+			if (!PackageHubSettingsStore.TryLoad(out PackageHubSettingsData settings, out failure))
+			{
+				return false;
+			}
+
+			PackageHubPackageDefinition entry = settings.CustomPackages.FirstOrDefault(item => item?.Id == id);
+			if (entry == null || BuiltInPackages.Any(item => item.Id == id))
+			{
+				failure = $"Custom package '{id}' is unavailable.";
+				return false;
+			}
+
+			if (!CanChangeRegistration(entry, out failure))
+			{
+				return false;
+			}
+
+			settings.CustomPackages.Remove(entry);
+			return PackageHubSettingsStore.TrySave(settings, out failure);
+		}
+
+		private static bool CanChangeRegistration(PackageHubPackageDefinition package, out string failure)
+		{
+			if (!PackageHubReleaseStateStore.TryLoad(package.Id, null, package.SupportedUnityVersions ?? Array.Empty<string>(), out var state, out failure))
+			{
+				return false;
+			}
+
+			if (state.Execution?.IsActive == true)
+			{
+				failure = $"Finish the active release for '{package.Id}' before changing its repository registration.";
+				return false;
+			}
+
+			return true;
+		}
+
 		public static bool TryValidateCustomPackage(
 			PackageHubPackageDefinition package,
 			ISet<string> existingIds,
@@ -63,9 +156,9 @@ namespace AweDev.PackageHub.Editor
 				return false;
 			}
 
-			if (string.IsNullOrWhiteSpace(package.Id) || !package.Id.Contains("."))
+			if (string.IsNullOrEmpty(package.Id) || !PackageIdPattern.IsMatch(package.Id) || package.Id == "com.awedev.package-hub")
 			{
-				failureReason = "Package ID must be a reverse-domain identifier such as 'com.example.tool'.";
+				failureReason = "Enter a package ID other than the Hub itself, such as 'com.example.tool'.";
 				return false;
 			}
 
@@ -76,9 +169,11 @@ namespace AweDev.PackageHub.Editor
 			}
 
 			if (!Uri.TryCreate(package.GitUrl, UriKind.Absolute, out Uri gitUri) ||
-				(gitUri.Scheme != Uri.UriSchemeHttps && gitUri.Scheme != Uri.UriSchemeHttp && gitUri.Scheme != "ssh"))
+				(gitUri.Scheme != Uri.UriSchemeHttps && gitUri.Scheme != Uri.UriSchemeHttp && gitUri.Scheme != "ssh") ||
+				string.IsNullOrEmpty(gitUri.Host) || !string.IsNullOrEmpty(gitUri.Fragment) || !string.IsNullOrEmpty(gitUri.Query) ||
+				(gitUri.Scheme != "ssh" && !string.IsNullOrEmpty(gitUri.UserInfo)) || gitUri.UserInfo.Contains(":"))
 			{
-				failureReason = "Git URL must be an absolute HTTP, HTTPS, or SSH URL.";
+				failureReason = "Enter a repository HTTP, HTTPS, or SSH URL without credentials, a query, or a revision.";
 				return false;
 			}
 

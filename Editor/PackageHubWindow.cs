@@ -38,6 +38,7 @@ namespace AweDev.PackageHub.Editor
 		private ListView _packageNavigationList;
 		private ListView _projectNavigationList;
 		private PackageHubSettingsData _settings;
+		private bool _catalogOpen;
 		private string _settingsFailure;
 		private Task<PackageHubInspectionResult> _inspectionTask;
 		private bool _inspectionPending;
@@ -142,7 +143,7 @@ namespace AweDev.PackageHub.Editor
 			ConfigureNavigation(_packageNavigationList, _packageNavigationEntries, _projectNavigationList);
 			_refreshButton.clicked += RefreshCurrentView;
 			_operationLogButton.clicked += RevealOperationLog;
-			_settingsButton.clicked += RevealSettings;
+			_settingsButton.clicked += ShowCatalog;
 
 			RefreshAll(true);
 		}
@@ -258,6 +259,10 @@ namespace AweDev.PackageHub.Editor
 			BuildNavigationEntries();
 			RebuildNavigationLists();
 			UpdateGlobalMessage();
+			if (_catalogOpen)
+			{
+				return;
+			}
 
 			NavigationEntry selectedEntry = ResolveSelection(selectInitialEntry);
 			if (selectedEntry != null)
@@ -330,7 +335,7 @@ namespace AweDev.PackageHub.Editor
 			BuildNavigationEntries();
 			RebuildNavigationLists();
 			UpdateGlobalMessage();
-			if (_conversionView == null && _pushView == null && _releaseView == null && _reviewView == null)
+			if (!_catalogOpen && _conversionView == null && _pushView == null && _releaseView == null && _reviewView == null)
 			{
 				NavigationEntry selectedEntry = ResolveSelection(false);
 				if (selectedEntry != null)
@@ -520,6 +525,7 @@ namespace AweDev.PackageHub.Editor
 		private void DrawDetail(NavigationEntry entry)
 		{
 			RestoreStandardLayout();
+			_catalogOpen = false;
 			_conversionView = null;
 			_pushView = null;
 			_releaseView = null;
@@ -1277,6 +1283,97 @@ namespace AweDev.PackageHub.Editor
 				PackageHubCatalog.GetPackages(_settings).Select(package => package.Id),
 				out plan,
 				out failureReason);
+		}
+
+		private void ShowCatalog()
+		{
+			LoadSettings();
+			RestoreStandardLayout();
+			_catalogOpen = true;
+			_conversionView = null;
+			_pushView = null;
+			_releaseView = null;
+			_reviewView = null;
+			_detailTitle.text = "Settings";
+			_detailSubtitle.text = "Project-local package catalog";
+			_detailContent.Clear();
+			VisualElement card = CreateCard("Custom packages");
+			_detailContent.Add(card);
+			if (_settings == null)
+			{
+				AddMutedText(card, _settingsFailure);
+				return;
+			}
+
+			AddSecondaryAction(card, "Add Package", () => ShowCatalogEntry(null));
+			foreach (PackageHubPackageDefinition entry in _settings.CustomPackages.Where(entry => entry != null))
+			{
+				VisualElement row = CreateCard(entry.DisplayName ?? entry.Id);
+				AddMutedText(row, entry.Id);
+				AddSecondaryAction(row, "Edit", () => ShowCatalogEntry(entry));
+				AddSecondaryAction(row, "Remove", () => RemoveCatalogEntry(entry));
+				card.Add(row);
+			}
+
+			AddSecondaryAction(card, "Show Settings File", RevealSettings);
+		}
+
+		private void ShowCatalogEntry(PackageHubPackageDefinition existing)
+		{
+			_detailContent.Clear();
+			VisualElement form = CreateCard(existing == null ? "Add Package" : "Edit Package");
+			TextField id = AddTextField(form, "Package ID", existing?.Id ?? "");
+			id.isReadOnly = existing != null;
+			TextField name = AddTextField(form, "Display name", existing?.DisplayName ?? "");
+			TextField url = AddTextField(form, "Git repository URL", existing?.GitUrl ?? "");
+			string selectedTag = _settings.Repositories.FirstOrDefault(item => item.PackageId == existing?.Id)?.InstallTag;
+			TextField tag = AddTextField(form, "Install tag", selectedTag ?? existing?.InstallTag ?? "");
+			Label error = new Label();
+			error.style.whiteSpace = WhiteSpace.Normal;
+			form.Add(error);
+			AddSecondaryAction(form, "Save Package", () =>
+			{
+				PackageHubPackageDefinition candidate = new PackageHubPackageDefinition
+				{
+					Id = id.value.Trim(),
+					DisplayName = name.value.Trim(),
+					GitUrl = url.value.Trim(),
+					InstallTag = tag.value.Trim(),
+					DevelopmentBranch = existing?.DevelopmentBranch ?? "dev",
+					ReleaseBranch = existing?.ReleaseBranch ?? "main",
+					SupportedUnityVersions = existing?.SupportedUnityVersions ?? new[] { "2022.3", "6000" }
+				};
+				if (!PackageHubCatalog.TrySaveCustomPackage(candidate, existing != null, out string failure))
+				{
+					error.text = failure;
+					return;
+				}
+
+				_catalogOpen = false;
+				SessionState.SetString(LastSelectionKey, candidate.Id);
+				RefreshAll(false);
+			});
+			AddSecondaryAction(form, "Cancel", ShowCatalog);
+			_detailContent.Add(form);
+		}
+
+		private void RemoveCatalogEntry(PackageHubPackageDefinition entry)
+		{
+			if (!EditorUtility.DisplayDialog("Remove custom package?",
+				$"Remove '{entry.DisplayName}' from this project's catalog? Installed dependencies stay installed.", "Remove", "Cancel"))
+			{
+				return;
+			}
+
+			if (!PackageHubCatalog.TryRemoveCustomPackage(entry.Id, out string failure))
+			{
+				SetTransientMessage(failure);
+				return;
+			}
+
+			_catalogOpen = false;
+			RefreshAll(false);
+			ShowCatalog();
 		}
 
 		private void RevealSettings()
