@@ -80,7 +80,7 @@ namespace AweDev.PackageHub.Editor
 					return false;
 				}
 
-				if (loaded.Tag != tag && loaded.Execution?.IsActive != true)
+				if (tag != null && loaded.Tag != tag && loaded.Execution?.IsActive != true)
 				{
 					return true;
 				}
@@ -195,8 +195,7 @@ namespace AweDev.PackageHub.Editor
 
 		private static string GetPath(string packageId)
 		{
-			string projectRoot = Directory.GetParent(Application.dataPath)?.FullName ?? Application.dataPath;
-			return Path.GetFullPath(Path.Combine(projectRoot, RelativeDirectory, $"{packageId}.json"));
+			return Path.GetFullPath(Path.Combine(PackageHubConsumerProject.ProjectRoot, RelativeDirectory, $"{packageId}.json"));
 		}
 	}
 }

@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 
 using UnityEditor;
+using UnityEngine;
 using UnityEngine.UIElements;
 
 namespace AweDev.PackageHub.Editor
@@ -19,6 +20,10 @@ namespace AweDev.PackageHub.Editor
 		private readonly string _repositoryRoot;
 		private readonly HashSet<string> _selectedPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 		private readonly Button _commitButton;
+		private readonly VisualElement _suggestionRow;
+		private readonly Button _suggestion;
+		private readonly Func<IReadOnlyCollection<string>, string> _getSuggestion;
+		private string _suggestedMessage;
 		private readonly TextField _commitMessage;
 		private readonly Label _contextLabel;
 		private readonly PackageHubSemanticDiffView _diff;
@@ -37,13 +42,22 @@ namespace AweDev.PackageHub.Editor
 			Action<bool> onRepositoryChanged,
 			Func<string, bool, PackageHubCommandResult> getDiff = null,
 			Func<IReadOnlyList<string>, string, PackageHubCommandResult> commit = null,
-			string fixedBlockReason = null)
+			string fixedBlockReason = null,
+			Func<IReadOnlyCollection<string>, string> getSuggestion = null,
+			Action onRefresh = null,
+			string initialMessage = null,
+			IEnumerable<string> initialSelection = null)
 		{
 			_onBack = onBack;
 			_onRepositoryChanged = onRepositoryChanged;
 			_getDiff = getDiff;
 			_commit = commit;
 			_fixedBlockReason = fixedBlockReason;
+			_getSuggestion = getSuggestion;
+			if (initialSelection != null)
+			{
+				_selectedPaths.UnionWith(initialSelection);
+			}
 			if (allowedPaths != null)
 			{
 				foreach (string allowedPath in allowedPaths)
@@ -67,7 +81,7 @@ namespace AweDev.PackageHub.Editor
 			heading.Add(titleLabel);
 			heading.Add(_contextLabel);
 			header.Add(heading);
-			Button refreshButton = new Button(Refresh) { text = "Refresh" };
+			Button refreshButton = new Button(onRefresh ?? Refresh) { text = "Refresh" };
 			refreshButton.AddToClassList("package-hub-secondary-button");
 			header.Add(refreshButton);
 			Add(header);
@@ -76,7 +90,7 @@ namespace AweDev.PackageHub.Editor
 			_statusMessage.AddToClassList("package-hub-review-message");
 			Add(_statusMessage);
 
-			TwoPaneSplitView splitView = new TwoPaneSplitView(0, 270f, TwoPaneSplitViewOrientation.Horizontal);
+			TwoPaneSplitView splitView = new TwoPaneSplitView(0, 208f, TwoPaneSplitViewOrientation.Horizontal);
 			splitView.AddToClassList("package-hub-review-split");
 			VisualElement filesPane = new VisualElement();
 			filesPane.AddToClassList("package-hub-review-files");
@@ -85,8 +99,11 @@ namespace AweDev.PackageHub.Editor
 			_selectionLabel = new Label();
 			_selectionLabel.AddToClassList("package-hub-review-section-title");
 			selectionHeader.Add(_selectionLabel);
-			selectionHeader.Add(CreateSelectionButton("Select all", () => SetSelection(_files.Where(IsSelectable), true)));
-			selectionHeader.Add(CreateSelectionButton("Deselect all", () => SetSelection(_files, false)));
+			VisualElement selectionActions = new VisualElement();
+			selectionActions.AddToClassList("package-hub-review-selection-actions");
+			selectionActions.Add(CreateSelectionButton("Select all", () => SetSelection(_files.Where(IsSelectable), true)));
+			selectionActions.Add(CreateSelectionButton("Deselect all", () => SetSelection(_files, false)));
+			selectionHeader.Add(selectionActions);
 			filesPane.Add(selectionHeader);
 			ScrollView fileScroll = new ScrollView();
 			fileScroll.AddToClassList("package-hub-review-file-scroll");
@@ -107,10 +124,27 @@ namespace AweDev.PackageHub.Editor
 
 			VisualElement commitArea = new VisualElement();
 			commitArea.AddToClassList("package-hub-review-commit");
-			_commitMessage = new TextField("Commit message");
+			_commitMessage = new TextField("Commit message") { value = initialMessage ?? string.Empty };
 			_commitMessage.AddToClassList("package-hub-review-commit-message");
 			_commitMessage.RegisterValueChangedCallback(_ => UpdateCommitState());
 			commitArea.Add(_commitMessage);
+			if (_getSuggestion != null)
+			{
+				_suggestionRow = new VisualElement();
+				_suggestionRow.AddToClassList("package-hub-review-suggestion-row");
+				_suggestionRow.style.display = DisplayStyle.None;
+				Label suggestionLabel = new Label("Suggested message");
+				suggestionLabel.AddToClassList("package-hub-review-suggestion-label");
+				_suggestionRow.Add(suggestionLabel);
+				_suggestion = new Button(() => InsertSuggestion(() => EditorUtility.DisplayDialog(
+					"Replace commit message?",
+					"Replace the current commit message with the suggested message?",
+					"Replace", "Cancel")));
+				_suggestion.AddToClassList("package-hub-review-suggestion");
+				_suggestionRow.Add(_suggestion);
+				commitArea.Add(_suggestionRow);
+			}
+
 			_commitButton = new Button(Commit) { text = "Commit Selected Files" };
 			_commitButton.AddToClassList("package-hub-primary-button");
 			commitArea.Add(_commitButton);
@@ -125,6 +159,9 @@ namespace AweDev.PackageHub.Editor
 
 			Refresh();
 		}
+
+		internal string CommitMessage => _commitMessage.value;
+		internal IReadOnlyCollection<string> SelectedPaths => _selectedPaths;
 
 		public void RefreshState()
 		{
@@ -304,6 +341,7 @@ namespace AweDev.PackageHub.Editor
 		private void SelectFile(PackageHubGitFile file, bool staged)
 		{
 			_diffTitle.text = file.Path;
+			_diffTitle.tooltip = file.Path;
 			PackageHubCommandResult result = _getDiff != null
 				? _getDiff(file.Path, staged)
 				: PackageHubGitClient.GetDiff(_repositoryRoot, file.Path, staged);
@@ -342,8 +380,33 @@ namespace AweDev.PackageHub.Editor
 			_onRepositoryChanged?.Invoke(result.IsSuccessful);
 		}
 
+		private void InsertSuggestion(Func<bool> confirmReplacement)
+		{
+			string suggestion = _suggestedMessage;
+			if (string.IsNullOrEmpty(suggestion))
+			{
+				return;
+			}
+
+			string currentMessage = _commitMessage.value;
+			if (!string.IsNullOrEmpty(currentMessage) && currentMessage != suggestion && !confirmReplacement())
+			{
+				return;
+			}
+
+			_commitMessage.value = suggestion;
+			_commitMessage.Focus();
+		}
+
 		private void UpdateCommitState()
 		{
+			if (_suggestion != null)
+			{
+				_suggestedMessage = _hasBlockedStagedPaths ? null : _getSuggestion(_selectedPaths);
+				_suggestionRow.style.display = string.IsNullOrEmpty(_suggestedMessage) ? DisplayStyle.None : DisplayStyle.Flex;
+				_suggestion.text = _suggestedMessage;
+			}
+
 			bool hasExistingStagedChanges = _commit == null && _files.Any(file => file.IsStaged);
 			_commitButton.SetEnabled(
 				!_hasBlockedStagedPaths &&

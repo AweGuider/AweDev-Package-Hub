@@ -15,12 +15,16 @@ namespace AweDev.PackageHub.Editor
 		private readonly Action<string> _onReleaseVersionChanged;
 		private readonly Action _onReview;
 		private readonly Action _onProjectUpdate;
+		private readonly Action<bool> _onPublishingChanged;
+		private readonly Button _backButton;
+		private readonly Button _refreshButton;
 		private readonly PackageHubPackageDefinition _package;
 		private readonly string _repositoryPath;
 		private readonly VisualElement _content;
 		private readonly Label _message;
 
 		private string _releaseVersion;
+		private string _completedTag;
 
 		public PackageHubReleaseView(
 			PackageHubPackageDefinition package,
@@ -29,7 +33,8 @@ namespace AweDev.PackageHub.Editor
 			Action onBack,
 			Action<string> onReleaseVersionChanged,
 			Action onReview,
-			Action onProjectUpdate)
+			Action onProjectUpdate,
+			Action<bool> onPublishingChanged)
 		{
 			_package = package;
 			_repositoryPath = repositoryPath;
@@ -38,22 +43,23 @@ namespace AweDev.PackageHub.Editor
 			_onReleaseVersionChanged = onReleaseVersionChanged;
 			_onReview = onReview;
 			_onProjectUpdate = onProjectUpdate;
+			_onPublishingChanged = onPublishingChanged;
 
 			AddToClassList("package-hub-release");
 			VisualElement header = new VisualElement();
 			header.AddToClassList("package-hub-review-header");
-			Button backButton = new Button(_onBack) { text = "‹ Back" };
-			backButton.AddToClassList("package-hub-review-back");
-			header.Add(backButton);
+			_backButton = new Button(_onBack) { text = "‹ Back" };
+			_backButton.AddToClassList("package-hub-review-back");
+			header.Add(_backButton);
 			VisualElement heading = new VisualElement();
 			heading.AddToClassList("package-hub-review-heading");
 			Label title = new Label("Prepare Release");
 			title.AddToClassList("package-hub-review-title");
 			heading.Add(title);
 			header.Add(heading);
-			Button refreshButton = new Button(RefreshState) { text = "Refresh" };
-			refreshButton.AddToClassList("package-hub-secondary-button");
-			header.Add(refreshButton);
+			_refreshButton = new Button(RefreshState) { text = "Refresh" };
+			_refreshButton.AddToClassList("package-hub-secondary-button");
+			header.Add(_refreshButton);
 			Add(header);
 
 			_message = new Label();
@@ -69,9 +75,29 @@ namespace AweDev.PackageHub.Editor
 		{
 			_content.Clear();
 			SetMessage(null, false);
+			bool publishing = PackageHubReleaseWorkflow.IsPublishing;
+			_backButton.SetEnabled(!publishing);
+			_refreshButton.SetEnabled(!publishing);
+			if (publishing)
+			{
+				VisualElement card = CreateCard("Publishing release");
+				Label step = new Label(PackageHubReleaseWorkflow.PublicationStatus);
+				step.style.whiteSpace = WhiteSpace.Normal;
+				card.Add(step);
+				_content.Add(card);
+				step.schedule.Execute(() => step.text = PackageHubReleaseWorkflow.PublicationStatus).Every(150);
+				return;
+			}
+
 			if (!PackageHubReleaseStateStore.TryLoad(_package.Id, null, _package.SupportedUnityVersions, out var saved, out string loadFailure))
 			{
 				SetMessage(loadFailure, true);
+				return;
+			}
+
+			if (saved.Execution?.Step == PackageHubReleaseStep.ProjectUpdate && _completedTag == saved.Tag)
+			{
+				DrawCompleted(saved.Execution);
 				return;
 			}
 
@@ -302,8 +328,8 @@ namespace AweDev.PackageHub.Editor
 			PackageHubReleaseExecution release = state.Execution;
 			VisualElement card = CreateCard($"Release {release.Tag}");
 			AddInfoRow(card, "Repository", release.Root);
-			AddInfoRow(card, "Remote", $"{release.Remote} · {release.GitUrl}");
-			AddInfoRow(card, "Next checkpoint", release.Step.ToString());
+			AddInfoRow(card, "Remote", PackageHubOperationLog.Sanitize($"{release.Remote} · {release.GitUrl}"));
+			AddInfoRow(card, "Next checkpoint", PackageHubReleaseWorkflow.DescribeStep(release.Step));
 			_content.Add(card);
 			if (release.Step == PackageHubReleaseStep.Review)
 			{
@@ -361,10 +387,20 @@ namespace AweDev.PackageHub.Editor
 			string completed = string.Join(", ", new[] { "dev pushed", "local main advanced", "main pushed", "local tag created", "tag pushed" }
 				.Take((int)release.Step - (int)PackageHubReleaseStep.PushDev));
 			AddMutedText(card, completed.Length > 0 ? $"Verified checkpoints: {completed}." : "Publication is pending.");
-			if (release.Step == PackageHubReleaseStep.SwitchConsumer && PackageHubReleaseWorkflow.TryObserveConsumer(state, out _))
+			if (release.Step == PackageHubReleaseStep.SwitchConsumer)
 			{
-				AddAction(card, "Review Project Update", _onProjectUpdate);
-				return;
+				if (PackageHubReleaseWorkflow.TryObserveConsumer(state, out _))
+				{
+					_content.Clear();
+					DrawCompleted(release);
+					return;
+				}
+
+				if (PackageHubOperationCoordinator.IsBusy)
+				{
+					AddMutedText(card, "Waiting for Unity to resolve the published tag.");
+					return;
+				}
 			}
 
 			if (release.LastFailure != null)
@@ -380,21 +416,43 @@ namespace AweDev.PackageHub.Editor
 			resume.SetEnabled(!PackageHubOperationCoordinator.IsBusy);
 		}
 
+		private void DrawCompleted(PackageHubReleaseExecution release)
+		{
+			_completedTag = release.Tag;
+			VisualElement card = CreateCard($"Release {release.Tag} complete");
+			AddMutedText(card, "The project is using the published tag. Review and commit the dependency update separately.");
+			Button review = AddAction(card, "Review Project Update", _onProjectUpdate);
+			review.AddToClassList("package-hub-primary-button");
+			_content.Add(card);
+		}
+
 		private void RunExecution(PackageHubReleaseState state)
 		{
-			if (!PackageHubReleaseWorkflow.TryRun(_package, _repositoryPath, state, out string failure))
+			if (!PackageHubReleaseWorkflow.TryStartPublishing(_package, _repositoryPath, state, finished =>
+				{
+					_onPublishingChanged?.Invoke(false);
+					if (state.Execution.Step == PackageHubReleaseStep.ProjectUpdate)
+					{
+						_completedTag = state.Execution.Tag;
+					}
+
+					if (panel == null)
+					{
+						return;
+					}
+
+					RefreshState();
+					if (!string.IsNullOrWhiteSpace(finished))
+					{
+						SetMessage(PackageHubOperationLog.Sanitize(finished), true);
+					}
+				}, out string failure))
 			{
-				RefreshState();
 				SetMessage(PackageHubOperationLog.Sanitize(failure), true);
 				return;
 			}
 
-			if (state.Execution.Step == PackageHubReleaseStep.ProjectUpdate)
-			{
-				_onProjectUpdate();
-				return;
-			}
-
+			_onPublishingChanged?.Invoke(true);
 			RefreshState();
 		}
 
@@ -449,8 +507,9 @@ namespace AweDev.PackageHub.Editor
 			row.AddToClassList("package-hub-info-row");
 			Label labelElement = new Label(label);
 			labelElement.AddToClassList("package-hub-info-label");
-			Label valueElement = new Label(value);
+			Label valueElement = new Label(value) { tooltip = value };
 			valueElement.AddToClassList("package-hub-info-value");
+			valueElement.AddToClassList("package-hub-release-info-value");
 			row.Add(labelElement);
 			row.Add(valueElement);
 			parent.Add(row);

@@ -7,6 +7,96 @@ namespace AweDev.PackageHub.Editor.Tests
 {
 	internal sealed class PackageHubConsumerChangePlannerTests
 	{
+		[TestCase(null, false)]
+		[TestCase("v0.1.0", true)]
+		public void DescribeTaggedChange_RecognizesInstallAndUpgrade(string previousTag, bool upgrade)
+		{
+			const string id = "com.awedev.audio";
+			const string url = "https://example.test/audio.git";
+			const string current = "{\"dependencies\":{\"com.awedev.audio\":\"https://example.test/audio.git#v0.1.1\"}}";
+			const string recorded = "{\"dependencies\":{\"com.awedev.audio\":{\"source\":\"git\"," +
+				"\"version\":\"https://example.test/audio.git#v0.1.1\",\"hash\":\"e568728\"}}}";
+			string baseline = previousTag == null
+				? "{\"dependencies\":{}}"
+				: $"{{\"dependencies\":{{\"{id}\":\"{url}#{previousTag}\"}}}}";
+
+			var changes = PackageHubConsumerChangePlanner.DescribeTaggedChanges(
+				baseline, current, "{\"dependencies\":{}}", recorded, new[] { id }, new[] { id });
+
+			Assert.That(changes, Is.EqualTo(new[] { (id, "v0.1.1", upgrade) }));
+		}
+
+		[TestCase("v0.1.0", "v0.1.0")]
+		[TestCase("v0.1.1", "v0.1.1")]
+		[TestCase("v0.1.2", "v0.1.1")]
+		public void DescribeTaggedChange_RejectsAmbiguousOrUnchangedTags(string previousTag, string lockedTag)
+		{
+			const string id = "com.awedev.audio";
+			const string url = "https://example.test/audio.git";
+			string before = $"{{\"dependencies\":{{\"{id}\":\"{url}#{previousTag}\"}}}}";
+			string after = $"{{\"dependencies\":{{\"{id}\":\"{url}#v0.1.1\"}}}}";
+			string locked = $"{{\"dependencies\":{{\"{id}\":{{\"source\":\"git\",\"version\":\"{url}#{lockedTag}\",\"hash\":\"e568728\"}}}}}}";
+
+			Assert.That(PackageHubConsumerChangePlanner.DescribeTaggedChanges(
+				before, after, "{\"dependencies\":{}}", locked, new[] { id }, new[] { id }), Is.Empty);
+		}
+
+		[Test]
+		public void SuggestCommitMessage_RequiresBothReviewedFiles()
+		{
+			const string manifest = "Packages/manifest.json";
+			const string lockFile = "Packages/packages-lock.json";
+			var staged = new Dictionary<string, string> { [manifest] = "{}", [lockFile] = "{}" };
+			var plan = new PackageHubConsumerChangePlan("", staged, staged, Array.Empty<string>(), new[] { "com.awedev.audio" },
+				Array.Empty<string>(), null, new[] { ("com.awedev.audio", "v0.1.1", true) });
+
+			Assert.That(plan.SuggestCommitMessage(new[] { manifest }, _ => "Audio"), Is.Null);
+			Assert.That(plan.SuggestCommitMessage(new[] { manifest, lockFile }, _ => "Audio"),
+				Is.EqualTo("[Update : Project Dependencies] Upgraded Audio to v0.1.1"));
+		}
+
+		[TestCase(1, true, true, true)]
+		[TestCase(0, true, true, false)]
+		[TestCase(1, false, true, false)]
+		[TestCase(1, true, false, false)]
+		public void DescribeTaggedChanges_RequiresAnUnambiguousUpdateForEveryDirectChange(
+			int extraLockDepth, bool bothManaged, bool secondTagMatches, bool expectedSuggestion)
+		{
+			const string audio = "com.awedev.audio";
+			const string sequence = "com.awedev.level-sequence";
+			const string extra = "com.vendor.indirect";
+			const string oldManifest = "{\"dependencies\":{\"com.awedev.audio\":\"https://example.test/audio.git#v0.1.0\"}}";
+			const string newManifest = "{\"dependencies\":{\"com.awedev.audio\":\"https://example.test/audio.git#v0.1.1\"," +
+				"\"com.awedev.level-sequence\":\"https://example.test/level.git#v0.1.3\"}}";
+			string newLock = "{\"dependencies\":{\"com.awedev.audio\":{\"source\":\"git\",\"hash\":\"aaa\"," +
+				"\"version\":\"https://example.test/audio.git#v0.1.1\"},\"com.awedev.level-sequence\":{\"source\":\"git\",\"hash\":\"bbb\"," +
+				$"\"version\":\"https://example.test/level.git#{(secondTagMatches ? "v0.1.3" : "v0.1.2")}\"}}," +
+				$"\"com.vendor.indirect\":{{\"depth\":{extraLockDepth},\"version\":\"1.0.0\"}}}}}}";
+			string[] managed = bothManaged ? new[] { audio, sequence } : new[] { audio };
+
+			var changes = PackageHubConsumerChangePlanner.DescribeTaggedChanges(oldManifest, newManifest,
+				"{\"dependencies\":{}}", newLock, new[] { audio, sequence, extra }, managed);
+
+			Assert.That(changes, Is.EqualTo(expectedSuggestion
+				? new[] { (audio, "v0.1.1", true), (sequence, "v0.1.3", false) }
+				: Array.Empty<(string, string, bool)>()));
+		}
+
+		[TestCase(true, true, "[Update : Project Dependencies] Upgraded Audio to v0.1.1 and upgraded Level Sequence to v0.1.3")]
+		[TestCase(true, false, "[Update : Project Dependencies] Upgraded Audio to v0.1.1 and installed Level Sequence v0.1.3")]
+		[TestCase(false, false, "[Add : Project Dependencies] Installed Audio v0.1.1 and installed Level Sequence v0.1.3")]
+		public void SuggestCommitMessage_ListsBothPackages(bool upgradeAudio, bool upgradeSequence, string expectedMessage)
+		{
+			const string manifest = "Packages/manifest.json";
+			const string lockFile = "Packages/packages-lock.json";
+			var staged = new Dictionary<string, string> { [manifest] = "{}", [lockFile] = "{}" };
+			var plan = new PackageHubConsumerChangePlan("", staged, staged, Array.Empty<string>(), Array.Empty<string>(),
+				Array.Empty<string>(), null, new[] { ("audio", "v0.1.1", upgradeAudio), ("sequence", "v0.1.3", upgradeSequence) });
+
+			Assert.That(plan.SuggestCommitMessage(new[] { manifest, lockFile }, id => id == "audio" ? "Audio" : "Level Sequence"),
+				Is.EqualTo(expectedMessage));
+		}
+
 		[Test]
 		public void Sanitize_RemovesIgnoredLocalEntryAndKeepsStableUpgrade()
 		{

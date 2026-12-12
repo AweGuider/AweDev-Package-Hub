@@ -17,14 +17,7 @@ namespace AweDev.PackageHub.Editor
 			@"(?i)(token|password|authorization|api[_-]?key)\s*[:=]\s*[^\s]+",
 			RegexOptions.Compiled);
 
-		public static string LogPath
-		{
-			get
-			{
-				string projectRoot = Directory.GetParent(Application.dataPath)?.FullName ?? Application.dataPath;
-				return Path.GetFullPath(Path.Combine(projectRoot, RelativeLogPath));
-			}
-		}
+		public static string LogPath => Path.Combine(PackageHubConsumerProject.ProjectRoot, RelativeLogPath);
 
 		public static void Append(string operation, string repository, int exitCode, string message)
 		{

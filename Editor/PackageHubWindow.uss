@@ -271,6 +271,7 @@
 
 .package-hub-review-header {
     min-height: 46px;
+    flex-shrink: 0;
     flex-direction: row;
     align-items: center;
     padding-bottom: 10px;
@@ -323,13 +324,18 @@
 
 .package-hub-review-files,
 .package-hub-review-diff {
-    min-width: 0;
-    padding: 10px;
+    overflow: hidden;
+    padding: 8px;
 }
 
 .package-hub-review-files {
+    min-width: 192px;
     border-right-width: 1px;
     border-right-color: rgba(128, 128, 128, 0.22);
+}
+
+.package-hub-review-diff {
+    min-width: 248px;
 }
 
 .package-hub-review-section-title {
@@ -340,23 +346,22 @@
     white-space: nowrap;
 }
 
-.package-hub-review-selection-header,
+.package-hub-review-selection-header {
+    flex-shrink: 0;
+}
+
+.package-hub-review-selection-actions,
 .package-hub-review-group-actions {
     flex-direction: row;
-    align-items: center;
-}
-
-.package-hub-review-selection-header > .package-hub-review-section-title {
-    flex-grow: 1;
-}
-
-.package-hub-review-group-actions {
-    margin: 2px 0 4px 18px;
+    flex-wrap: wrap;
+    margin-bottom: 4px;
 }
 
 .package-hub-review-selection-button {
-    width: 76px;
-    margin-left: 4px;
+    min-width: 0;
+    width: auto;
+    padding-left: 6px;
+    padding-right: 6px;
 }
 
 .package-hub-review-file-scroll {
@@ -402,13 +407,39 @@
     padding-top: 10px;
 }
 
-.package-hub-review-commit-message {
-    margin-bottom: 6px;
+.package-hub-review-commit-message,
+.package-hub-review-suggestion-row {
+    flex-direction: row;
+    align-items: center;
+    margin: 0 0 6px 0;
 }
 
-.package-hub-review-commit-message > .unity-base-field__label {
-    width: 110px;
-    min-width: 110px;
+.package-hub-review-commit-message > .unity-base-field__label,
+.package-hub-review-suggestion-label {
+    width: 132px;
+    min-width: 132px;
+    margin: 0 8px 0 0;
+    padding-left: 0;
+    padding-right: 0;
+}
+
+.package-hub-review-commit-message > .unity-base-field__input,
+.package-hub-review-suggestion {
+    flex-grow: 1;
+    flex-shrink: 1;
+    min-width: 0;
+    margin: 0;
+}
+
+.package-hub-review-suggestion {
+    min-height: 24px;
+    padding: 6px 8px 6px 6px;
+    white-space: normal;
+    -unity-text-align: middle-left;
+}
+
+.package-hub-review-commit > .package-hub-primary-button {
+    margin-left: 0;
 }
 
 .package-hub-conversion {
@@ -707,6 +738,13 @@
 .package-hub-release {
     min-height: 500px;
     flex-grow: 1;
+}
+
+.package-hub-release-info-value {
+    flex-shrink: 1;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
 }
 
 .package-hub-release-presets {

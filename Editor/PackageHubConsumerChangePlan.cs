@@ -11,6 +11,7 @@ namespace AweDev.PackageHub.Editor
 		private readonly HashSet<string> _deletedPaths;
 		private readonly Dictionary<string, string> _stagedContents;
 		private readonly Dictionary<string, string> _sourceContents;
+		private readonly IReadOnlyList<(string Id, string Tag, bool Upgrade)> _taggedChanges;
 
 		public PackageHubConsumerChangePlan(
 			string repositoryRoot,
@@ -19,7 +20,8 @@ namespace AweDev.PackageHub.Editor
 			IEnumerable<string> deletedPaths,
 			IReadOnlyList<string> changedPackageIds,
 			IReadOnlyList<string> ignoredPackageIds,
-			string commitBlockReason)
+			string commitBlockReason,
+			IReadOnlyList<(string Id, string Tag, bool Upgrade)> taggedChanges)
 		{
 			RepositoryRoot = repositoryRoot;
 			_stagedContents = stagedContents;
@@ -28,6 +30,7 @@ namespace AweDev.PackageHub.Editor
 			ChangedPackageIds = changedPackageIds;
 			IgnoredPackageIds = ignoredPackageIds;
 			CommitBlockReason = commitBlockReason;
+			_taggedChanges = taggedChanges;
 		}
 
 		public string RepositoryRoot { get; }
@@ -38,6 +41,25 @@ namespace AweDev.PackageHub.Editor
 		public IReadOnlyList<string> ChangedPackageIds { get; }
 		public IReadOnlyList<string> IgnoredPackageIds { get; }
 		public string CommitBlockReason { get; }
+		internal string SuggestCommitMessage(IReadOnlyCollection<string> selectedPaths, Func<string, string> getDisplayName)
+		{
+			if (_taggedChanges.Count == 0 || !string.IsNullOrEmpty(CommitBlockReason) ||
+				selectedPaths.Count != _stagedContents.Count || !selectedPaths.All(_stagedContents.ContainsKey))
+			{
+				return null;
+			}
+
+			string action = _taggedChanges.Any(change => change.Upgrade) ? "Update" : "Add";
+			string[] clauses = _taggedChanges.Select((change, index) =>
+			{
+				string displayName = getDisplayName(change.Id);
+				string name = string.IsNullOrWhiteSpace(displayName) ? change.Id : displayName;
+				string clause = change.Upgrade ? $"Upgraded {name} to {change.Tag}" : $"Installed {name} {change.Tag}";
+				return index == 0 ? clause : char.ToLowerInvariant(clause[0]) + clause.Substring(1);
+			}).ToArray();
+			string message = clauses.Length == 1 ? clauses[0] : $"{string.Join(", ", clauses.Take(clauses.Length - 1))} and {clauses[clauses.Length - 1]}";
+			return $"[{action} : Project Dependencies] {message}";
+		}
 
 		public PackageHubCommandResult GetDiff(string relativePath, bool staged)
 		{
@@ -159,6 +181,8 @@ namespace AweDev.PackageHub.Editor
 			string projectRoot = PackageHubConsumerProject.ProjectRoot;
 			if (!PackageHubGitClient.TryGetRepositoryRoot(projectRoot, out string repositoryRoot, out failureReason))
 			{
+				failureReason = "Project Update needs a Git repository for this Unity project. Initialize or open the consumer repository, " +
+					"commit its current manifest and lock file, then refresh. " + failureReason;
 				return false;
 			}
 
@@ -178,6 +202,7 @@ namespace AweDev.PackageHub.Editor
 				sourceContents,
 				changedIds,
 				ignoredChangedIds,
+				out string manifestBaseline,
 				out failureReason) ||
 				!TryPlanFile(
 					repositoryRoot,
@@ -188,7 +213,8 @@ namespace AweDev.PackageHub.Editor
 					sourceContents,
 					changedIds,
 					ignoredChangedIds,
-					out failureReason))
+				out string lockBaseline,
+				out failureReason))
 			{
 				return false;
 			}
@@ -237,8 +263,88 @@ namespace AweDev.PackageHub.Editor
 				deletionPackageIds.Keys,
 				changedIds.OrderBy(id => id, StringComparer.Ordinal).ToArray(),
 				ignoredChangedIds.OrderBy(id => id, StringComparer.Ordinal).ToArray(),
-				commitBlockReasons.Count == 0 ? null : string.Join("\n\n", commitBlockReasons));
+				commitBlockReasons.Count == 0 ? null : string.Join("\n\n", commitBlockReasons),
+				deletionPackageIds.Count == 0 &&
+				stagedContents.TryGetValue(manifestPath, out string stagedManifest) && stagedContents.TryGetValue(lockPath, out string stagedLock)
+					? DescribeTaggedChanges(manifestBaseline, stagedManifest, lockBaseline, stagedLock, changedIds, managedIds)
+					: Array.Empty<(string Id, string Tag, bool Upgrade)>());
 			return true;
+		}
+
+		internal static IReadOnlyList<(string Id, string Tag, bool Upgrade)> DescribeTaggedChanges(
+			string manifestBaseline, string manifest, string lockBaseline, string lockFile,
+			IReadOnlyCollection<string> changedIds, IEnumerable<string> managedIds)
+		{
+			var noSuggestion = Array.Empty<(string Id, string Tag, bool Upgrade)>();
+			if (!TryParseDependencies(manifestBaseline, out var before, out _) ||
+				!TryParseDependencies(manifest, out var after, out _) ||
+				!TryParseDependencies(lockBaseline, out var previousLock, out _) ||
+				!TryParseDependencies(lockFile, out var currentLock, out _))
+			{
+				return noSuggestion;
+			}
+
+			HashSet<string> directChanges = GetChangedIds(manifest, after, manifestBaseline, before);
+			if (directChanges.Count == 0 || !directChanges.IsSubsetOf(managedIds))
+			{
+				return noSuggestion;
+			}
+
+			foreach (string id in changedIds.Where(id => !directChanges.Contains(id)))
+			{
+				bool wasLocked = previousLock.TryGetValue(id, out JsonProperty prior);
+				bool isLocked = currentLock.TryGetValue(id, out JsonProperty current);
+				if (before.ContainsKey(id) || after.ContainsKey(id) || (!wasLocked && !isLocked) ||
+					(wasLocked && !(ReadLockEntry(lockBaseline, prior)?.depth > 0)) ||
+					(isLocked && !(ReadLockEntry(lockFile, current)?.depth > 0)))
+				{
+					return noSuggestion;
+				}
+			}
+
+			var changes = new List<(string Id, string Tag, bool Upgrade)>();
+			foreach (string id in directChanges.OrderBy(id => id, StringComparer.Ordinal))
+			{
+				if (!after.TryGetValue(id, out JsonProperty dependency) || !currentLock.TryGetValue(id, out JsonProperty locked))
+				{
+					return noSuggestion;
+				}
+
+				string identifier = manifest.Substring(dependency.ValueStart, dependency.ValueLength).Trim('"');
+				GitLockEntry lockEntry = ReadLockEntry(lockFile, locked);
+				if (!PackageHubConsumerProject.TryParseTaggedGitDependency(identifier, out string newUrl, out string tag) ||
+					lockEntry?.source != "git" || lockEntry.depth != 0 || lockEntry.version != identifier || string.IsNullOrEmpty(lockEntry.hash))
+				{
+					return noSuggestion;
+				}
+
+				bool upgrade = before.TryGetValue(id, out JsonProperty prior);
+				if (upgrade)
+				{
+					string previous = manifestBaseline.Substring(prior.ValueStart, prior.ValueLength).Trim('"');
+					if (!PackageHubConsumerProject.TryParseTaggedGitDependency(previous, out string oldUrl, out string oldTag) ||
+						!string.Equals(oldUrl, newUrl, StringComparison.Ordinal) ||
+						!PackageHubReleaseVersion.TryIsNewerThan(oldTag, tag, out bool newer, out _) || !newer)
+					{
+						return noSuggestion;
+					}
+				}
+
+				changes.Add((id, tag, upgrade));
+			}
+			return changes;
+		}
+
+		private static GitLockEntry ReadLockEntry(string lockFile, JsonProperty entry)
+		{
+			try
+			{
+				return UnityEngine.JsonUtility.FromJson<GitLockEntry>(lockFile.Substring(entry.ValueStart, entry.ValueLength));
+			}
+			catch (ArgumentException)
+			{
+				return null;
+			}
 		}
 
 		internal static IReadOnlyDictionary<string, string> GetManagedPackageDeletionPaths(
@@ -374,8 +480,10 @@ namespace AweDev.PackageHub.Editor
 			Dictionary<string, string> sourceContents,
 			HashSet<string> changedIds,
 			HashSet<string> ignoredChangedIds,
+			out string baseline,
 			out string failureReason)
 		{
+			baseline = null;
 			failureReason = null;
 			if (!File.Exists(fullPath))
 			{
@@ -386,12 +494,13 @@ namespace AweDev.PackageHub.Editor
 			PackageHubCommandResult head = PackageHubGitClient.GetFileAtHead(repositoryRoot, relativePath);
 			if (!head.IsSuccessful)
 			{
-				failureReason = head.CombinedOutput;
+				failureReason = "Project Update needs a baseline commit containing Packages/manifest.json and Packages/packages-lock.json. " +
+					"Commit the current dependency files before changing packages, then refresh. " + head.CombinedOutput;
 				return false;
 			}
 
 			string current = File.ReadAllText(fullPath);
-			string baseline = PreserveTrailingNewline(head.StandardOutput, current);
+			baseline = PreserveTrailingNewline(head.StandardOutput, current);
 			if (!TrySanitizeDependencyFile(
 				current,
 				baseline,
@@ -534,6 +643,7 @@ namespace AweDev.PackageHub.Editor
 			public string source = null;
 			public string version = null;
 			public string hash = null;
+			public int depth = 0;
 		}
 
 		private static bool TryParseDependencies(

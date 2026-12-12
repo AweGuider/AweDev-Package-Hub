@@ -20,7 +20,7 @@ namespace AweDev.PackageHub.Editor
 
 		public static event Action StateChanged;
 
-		public static bool IsBusy => _addRequest != null || _recoveryRequest != null;
+		public static bool IsBusy => _addRequest != null || _recoveryRequest != null || PackageHubReleaseWorkflow.IsPublishing;
 		public static string LastMessage { get; private set; }
 
 		static PackageHubOperationCoordinator()

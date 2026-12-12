@@ -145,6 +145,27 @@ namespace AweDev.PackageHub.Editor
 			_operationLogButton.clicked += RevealOperationLog;
 			_settingsButton.clicked += ShowCatalog;
 
+			if (PackageHubReleaseWorkflow.IsPublishing)
+			{
+				SetPublishingNavigation(true);
+				_detailTitle.text = "Publishing release";
+				Label progress = new Label(PackageHubReleaseWorkflow.PublicationStatus);
+				_detailContent.Add(progress);
+				progress.schedule.Execute(() =>
+				{
+					if (PackageHubReleaseWorkflow.IsPublishing)
+					{
+						progress.text = PackageHubReleaseWorkflow.PublicationStatus;
+						return;
+					}
+
+					progress.RemoveFromHierarchy();
+					SetPublishingNavigation(false);
+					RefreshAll(true);
+				}).Every(150);
+				return;
+			}
+
 			RefreshAll(true);
 		}
 
@@ -254,6 +275,11 @@ namespace AweDev.PackageHub.Editor
 
 		private void RefreshAll(bool selectInitialEntry)
 		{
+			if (PackageHubReleaseWorkflow.IsPublishing)
+			{
+				return;
+			}
+
 			LoadSettings();
 			RequestInspectionRefresh();
 			BuildNavigationEntries();
@@ -335,7 +361,7 @@ namespace AweDev.PackageHub.Editor
 			BuildNavigationEntries();
 			RebuildNavigationLists();
 			UpdateGlobalMessage();
-			if (!_catalogOpen && _conversionView == null && _pushView == null && _releaseView == null && _reviewView == null)
+			if (!PackageHubReleaseWorkflow.IsPublishing && !_catalogOpen && _conversionView == null && _pushView == null && _releaseView == null && _reviewView == null)
 			{
 				NavigationEntry selectedEntry = ResolveSelection(false);
 				if (selectedEntry != null)
@@ -563,6 +589,11 @@ namespace AweDev.PackageHub.Editor
 				return;
 			}
 
+			if (!string.IsNullOrWhiteSpace(entry.FailureReason))
+			{
+				return;
+			}
+
 			VisualElement card = CreateCard("Dependency files");
 			if (entry.ChangedPaths.Count == 0)
 			{
@@ -750,7 +781,9 @@ namespace AweDev.PackageHub.Editor
 
 			if (state.Mode == PackageHubMode.Stable && !canUseLocal)
 			{
-				AddMutedText(actions, GetShortFailure(localFailure));
+				AddMutedText(actions, string.IsNullOrWhiteSpace(repositorySetting.LocalPath)
+					? "To edit this package, choose a local checkout and save its path."
+					: GetShortFailure(localFailure));
 			}
 			else if ((state.Mode == PackageHubMode.NotInstalled || state.Mode == PackageHubMode.AttentionRequired) && !canUseStable)
 			{
@@ -846,6 +879,16 @@ namespace AweDev.PackageHub.Editor
 
 		private void OpenConsumerReview()
 		{
+			OpenConsumerReview(null, null);
+		}
+
+		private void RefreshConsumerReview()
+		{
+			OpenConsumerReview(_reviewView?.CommitMessage, _reviewView?.SelectedPaths.ToArray());
+		}
+
+		private void OpenConsumerReview(string message, IReadOnlyCollection<string> selectedPaths)
+		{
 			if (!TryBuildConsumerChangePlan(out PackageHubConsumerChangePlan plan, out string failureReason))
 			{
 				SetTransientMessage(failureReason);
@@ -859,6 +902,7 @@ namespace AweDev.PackageHub.Editor
 				return;
 			}
 
+			IReadOnlyList<PackageHubPackageDefinition> catalog = PackageHubCatalog.GetPackages(_settings);
 			OpenReview(
 				plan.RepositoryRoot,
 				"Consumer dependency changes",
@@ -868,7 +912,11 @@ namespace AweDev.PackageHub.Editor
 				plan.GetDiff,
 				plan.Commit,
 				plan.CommitBlockReason,
-				HandleConsumerReviewChanged);
+				HandleConsumerReviewChanged,
+				paths => plan.SuggestCommitMessage(paths, id => catalog.FirstOrDefault(package => package.Id == id)?.DisplayName),
+				RefreshConsumerReview,
+				message,
+				selectedPaths);
 		}
 
 		private void OpenReview(
@@ -880,7 +928,11 @@ namespace AweDev.PackageHub.Editor
 			Func<string, bool, PackageHubCommandResult> getDiff = null,
 			Func<IReadOnlyList<string>, string, PackageHubCommandResult> commit = null,
 			string fixedBlockReason = null,
-			Action<bool> onRepositoryChanged = null)
+			Action<bool> onRepositoryChanged = null,
+			Func<IReadOnlyCollection<string>, string> getSuggestion = null,
+			Action onRefresh = null,
+			string initialMessage = null,
+			IEnumerable<string> initialSelection = null)
 		{
 			SessionState.SetString(LastSelectionKey, contextId);
 			_conversionView = null;
@@ -897,7 +949,11 @@ namespace AweDev.PackageHub.Editor
 				onRepositoryChanged ?? (_ => RefreshNavigationState()),
 				getDiff,
 				commit,
-				fixedBlockReason);
+				fixedBlockReason,
+				getSuggestion,
+				onRefresh,
+				initialMessage,
+				initialSelection);
 			_detailContent.Add(_reviewView);
 		}
 
@@ -1043,8 +1099,22 @@ namespace AweDev.PackageHub.Editor
 							RefreshNavigationState();
 						}
 					}),
-				OpenConsumerReview);
+				OpenConsumerReview,
+				SetPublishingNavigation);
 			_detailContent.Add(_releaseView);
+		}
+
+		private void SetPublishingNavigation(bool publishing)
+		{
+			if (this == null)
+			{
+				return;
+			}
+
+			_projectNavigationList?.SetEnabled(!publishing);
+			_packageNavigationList?.SetEnabled(!publishing);
+			_settingsButton?.SetEnabled(!publishing);
+			_refreshButton?.SetEnabled(!publishing);
 		}
 
 		private void CloseRelease()

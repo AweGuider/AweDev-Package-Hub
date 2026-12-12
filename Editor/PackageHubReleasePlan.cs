@@ -3,8 +3,9 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text.RegularExpressions;
+using System.Threading.Tasks;
 
-using UnityEditor.PackageManager;
+using UnityEditor;
 using UnityEngine;
 
 namespace AweDev.PackageHub.Editor
@@ -66,6 +67,84 @@ namespace AweDev.PackageHub.Editor
 
 	internal static class PackageHubReleaseWorkflow
 	{
+		private static Task<string> _publishing;
+		private static volatile string _publicationStatus;
+
+		internal static bool IsPublishing => _publishing != null;
+		internal static string PublicationStatus => _publicationStatus;
+
+		internal static bool TryStartPublishing(
+			PackageHubPackageDefinition package,
+			string path,
+			PackageHubReleaseState state,
+			Action<string> finished,
+			out string failure)
+		{
+			if (PackageHubOperationCoordinator.IsBusy)
+			{
+				failure = "Wait for the current package operation to finish.";
+				return false;
+			}
+
+			// Cache the project path on the editor thread before Git can write checkpoints and logs.
+			_ = PackageHubConsumerProject.ProjectRoot;
+			_publicationStatus = DescribeStep(state.Execution.Step);
+			EditorApplication.LockReloadAssemblies();
+			_publishing = Task.Run(() =>
+				TryPublishGit(package, path, state, step => _publicationStatus = DescribeStep(step), out string blocked) ? null : blocked);
+			EditorApplication.update += CompletePublication;
+			failure = null;
+			return true;
+
+			void CompletePublication()
+			{
+				if (!_publishing.IsCompleted)
+				{
+					return;
+				}
+
+				EditorApplication.update -= CompletePublication;
+				Task<string> publication = _publishing;
+				_publishing = null;
+				string error;
+				try
+				{
+					error = publication.GetAwaiter().GetResult();
+					if (error == null)
+					{
+						TrySwitchConsumer(package, state, out error);
+					}
+				}
+				catch (Exception exception)
+				{
+					error = $"Release stopped at {DescribeStep(state.Execution.Step)}. {exception.GetBaseException().Message}";
+					Stop(state, error);
+				}
+				finally
+				{
+					EditorApplication.UnlockReloadAssemblies();
+				}
+
+				finished(error);
+			}
+		}
+
+		internal static string DescribeStep(PackageHubReleaseStep step)
+		{
+			return step switch
+			{
+				PackageHubReleaseStep.Review => "Review package changes",
+				PackageHubReleaseStep.PushDev => "Push development branch",
+				PackageHubReleaseStep.FastForwardMain => "Fast-forward local release branch",
+				PackageHubReleaseStep.PushMain => "Push release branch",
+				PackageHubReleaseStep.CreateTag => "Create local tag",
+				PackageHubReleaseStep.PushTag => "Publish tag",
+				PackageHubReleaseStep.SwitchConsumer => "Switch the consumer to the published tag",
+				PackageHubReleaseStep.ProjectUpdate => "Review Project Update",
+				_ => step.ToString()
+			};
+		}
+
 		public static bool HasValidations(PackageHubReleaseState state)
 		{
 			return state.Validations.All(record => record.Status == PackageHubValidationStatus.Passed ||
@@ -226,6 +305,16 @@ namespace AweDev.PackageHub.Editor
 
 		public static bool TryRun(PackageHubPackageDefinition package, string path, PackageHubReleaseState state, out string failure)
 		{
+			return TryPublishGit(package, path, state, null, out failure) && TrySwitchConsumer(package, state, out failure);
+		}
+
+		private static bool TryPublishGit(
+			PackageHubPackageDefinition package,
+			string path,
+			PackageHubReleaseState state,
+			Action<PackageHubReleaseStep> progress,
+			out string failure)
+		{
 			PackageHubReleaseExecution release = state.Execution;
 			failure = null;
 			if (release.Step < PackageHubReleaseStep.PushDev || release.Step > PackageHubReleaseStep.SwitchConsumer ||
@@ -238,6 +327,7 @@ namespace AweDev.PackageHub.Editor
 
 			while (release.Step < PackageHubReleaseStep.SwitchConsumer)
 			{
+				progress?.Invoke(release.Step);
 				if (!TryReadCheckout(package, path, release, out var refs, out failure) ||
 					!PackageHubGitClient.TryGetStatus(release.Root, out PackageHubGitStatus status, out failure) || !status.IsClean ||
 					!CheckRefs(release, refs, out bool complete))
@@ -284,6 +374,7 @@ namespace AweDev.PackageHub.Editor
 				}
 			}
 
+			progress?.Invoke(PackageHubReleaseStep.SwitchConsumer);
 			if (!MatchesSelection(package, path, release, out failure) ||
 				!PackageHubGitClient.TryReadReleaseRefs(package, release.Root, release.Remote, release.Tag, out var published, out failure) ||
 				published.RemoteTag != release.Commit)
@@ -292,6 +383,12 @@ namespace AweDev.PackageHub.Editor
 				return Stop(state, failure);
 			}
 
+			return true;
+		}
+
+		private static bool TrySwitchConsumer(PackageHubPackageDefinition package, PackageHubReleaseState state, out string failure)
+		{
+			PackageHubReleaseExecution release = state.Execution;
 			if (TryObserveConsumer(state, out failure))
 			{
 				return true;
