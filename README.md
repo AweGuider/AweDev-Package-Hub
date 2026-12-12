@@ -4,6 +4,10 @@ A Unity Editor package for installing, developing, and releasing reusable UPM pa
 
 Package Hub includes Audio and Level Sequence in its built-in catalog. It supports switching between tagged Git dependencies and local checkouts, reviewing and committing selected files, and releasing a package through confirmed, resumable Git steps. **Project Update** keeps consumer dependency commits separate from package repository commits.
 
+![Package Hub Review & Commit with both dependency files selected, a colored diff, and a suggested message for two packages](Documentation~/images/project-update-review.png)
+
+*Project Update reviews the consumer dependency files and offers an editable commit message for recognized tagged installs and upgrades.*
+
 ## Install from a Git tag
 
 Use Unity 2022.3 or later with Git installed. Choose a published Hub tag in the repository's [tag list](https://github.com/AweGuider/AweDev-Package-Hub/tags).
@@ -18,11 +22,31 @@ https://github.com/AweGuider/AweDev-Package-Hub.git#TAG
 
 A shared consumer install should keep the tagged dependency and Unity's matching lock file entry together.
 
-## Set up the consumer project
+## Install a package from the Hub
 
-Initialize the consuming Unity project as a Git repository and commit its current packages manifest and lock file as a baseline. With that baseline in place, select Audio, Level Sequence, or a registered package in the Hub and choose **Install Stable**. Leave **Local repository** blank when you only need the published package.
+Initialize the consuming Unity project as a Git repository and commit its current packages manifest and lock file as a baseline.
 
-Use **Project Update > Review Project Update** to inspect and select the dependency files. Type a commit message or choose the inline suggestion when the selected files contain only supported tagged installs or upgrades and their transitive lock changes. Commit both dependency files together so collaborators resolve the same revision.
+1. Open **Window > AweDev > Package Hub** and select **AweDev Audio**, **AweDev Level Sequence**, or a registered package.
+2. Check **Install version** and choose **Install Stable** under **Available action**. Leave **Local repository** blank for a stable install.
+3. When the package shows **Stable**, use **Project Update > Review Project Update** to review and commit both dependency files together.
+
+If **Install Stable** is missing and **Available action** reports unrelated dependency changes, finish reviewing those changes first, then refresh the Hub and select the package again. You can type a commit message or choose the inline suggestion when the selected files contain only supported tagged installs or upgrades and their transitive lock changes.
+
+## How it works
+
+The Hub coordinates Git actions in the package repository and dependency changes in the consuming Unity project. Each repository gets its own commit.
+
+```mermaid
+flowchart TD
+    hub["Package Hub in the Unity Editor"]
+    repo["Package repository<br/>Source, dev, main, and release tags"]
+    upm["Unity Package Manager<br/>Resolves the published tag"]
+    project["Consumer repository<br/>Packages/manifest.json and Packages/packages-lock.json"]
+    hub -->|"Review, commit, push, and release"| repo
+    repo -->|"Publish a Git tag"| upm
+    upm -->|"Resolve dependency and lock the revision"| project
+    hub -->|"Project Update reviews and commits separately"| project
+```
 
 ## Add a custom package
 
@@ -37,6 +61,10 @@ Use **Settings** to edit or remove a custom entry. The package ID identifies the
 3. For a release, start from a clean checkout with a release branch (`main` by default) that can fast-forward. Choose **Prepare Release**, select the new version, and review preflight and Unity validation. Resolve failed checks. For any Unity version marked **Not Run**, use **Override** only if you explicitly accept the missing evidence. Choose **Prepare Version**, review and commit the package manifest and any changelog edits, then review the exact ref updates and tag before confirming publication.
 4. Watch the current checkpoint while the Hub publishes. If an operation stops, read the failed step, resolve the reported problem, and choose **Resume Release**.
 5. After Unity resolves the published tag, follow **Review Project Update** to commit the consumer dependency files separately. To leave local development without publishing, choose **Return To Stable**.
+
+![Package Hub package details showing Stable, the Git source, and resolved version 0.1.1](Documentation~/images/stable-package.png)
+
+*Stable shows the Git tag Unity resolved. Project Update stays pending until the consumer dependency changes are committed.*
 
 ## Move a package into another project
 
