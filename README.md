@@ -29,3 +29,5 @@ Use **Settings** to edit or remove a custom entry. The package ID identifies the
 Clone the Hub repository. Close the Hub window before changing its source, then use **Window > Package Manager > + > Add package from disk** and select `package.json` from that checkout. After Unity finishes importing, reopen the Hub window.
 
 The local `file:` entry is temporary. To return to a shareable dependency, use **Add package from git URL** with a published Hub tag and let Unity resolve the dependency before reviewing the manifest and lock file.
+
+If Unity 2022.3 reports missing cached Hub source files (CS2001) after changing the Hub package source, close and reopen the consuming project. Unity then recompiles against the resolved source.

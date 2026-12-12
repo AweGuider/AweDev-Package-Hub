@@ -331,9 +331,28 @@ namespace AweDev.PackageHub.Editor
 		private static bool MatchesExpectedRevision(PackageHubOperationState operation, UnityEditor.PackageManager.PackageInfo resolved)
 		{
 			return string.IsNullOrEmpty(operation.ExpectedRevision) ||
-				(resolved?.source == PackageSource.Git && resolved.git?.hash == operation.ExpectedRevision &&
-				 PackageHubConsumerProject.TryGetDependencyIdentifier(operation.PackageId, out string identifier, out _) &&
-				 identifier == operation.Identifier);
+				MatchesResolvedGitRevision(resolved, operation.PackageId, operation.Identifier, operation.ExpectedRevision);
+		}
+
+		internal static bool MatchesResolvedGitRevision(
+			UnityEditor.PackageManager.PackageInfo resolved,
+			string packageId,
+			string identifier,
+			string revision)
+		{
+			if (resolved?.source != PackageSource.Git || resolved.name != packageId || string.IsNullOrEmpty(revision) ||
+				!PackageHubConsumerProject.TryGetDependencyIdentifier(packageId, out string installedIdentifier, out _) ||
+				installedIdentifier != identifier)
+			{
+				return false;
+			}
+
+			string reportedRevision = resolved.git?.hash;
+			// Unity 2022.3 can omit the Git hash when it restores registered packages from cache.
+			bool matchesRegistration = string.IsNullOrEmpty(reportedRevision)
+				? resolved.packageId == $"{packageId}@{identifier}"
+				: reportedRevision == revision;
+			return matchesRegistration && PackageHubConsumerChangePlanner.MatchesGitLock(packageId, identifier, revision);
 		}
 
 		private static bool TryValidateLocalPackage(

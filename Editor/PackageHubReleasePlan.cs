@@ -322,17 +322,14 @@ namespace AweDev.PackageHub.Editor
 		{
 			failure = null;
 			PackageHubReleaseExecution release = state.Execution;
-			if (release.Step != PackageHubReleaseStep.SwitchConsumer || !release.Attempted || PackageHubOperationCoordinator.IsBusy ||
-				!PackageHubConsumerProject.TryGetDependencyIdentifier(state.PackageId, out string identifier, out failure) ||
-				identifier != release.Identifier)
+			if (release.Step != PackageHubReleaseStep.SwitchConsumer || !release.Attempted || PackageHubOperationCoordinator.IsBusy)
 			{
 				return false;
 			}
 
 			UnityEditor.PackageManager.PackageInfo resolved = UnityEditor.PackageManager.PackageInfo.GetAllRegisteredPackages()
 				.FirstOrDefault(package => package.name == state.PackageId);
-			if (resolved?.source != PackageSource.Git || resolved.git?.hash != release.Commit ||
-				!PackageHubConsumerChangePlanner.MatchesGitLock(state.PackageId, release.Identifier, release.Commit))
+			if (!PackageHubOperationCoordinator.MatchesResolvedGitRevision(resolved, state.PackageId, release.Identifier, release.Commit))
 			{
 				failure = "The dependency is present, but Unity and the lock file must both resolve the confirmed Git commit.";
 				return false;
