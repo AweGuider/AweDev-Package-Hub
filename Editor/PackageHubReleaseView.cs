@@ -13,7 +13,7 @@ namespace AweDev.PackageHub.Editor
 	{
 		private readonly Action _onBack;
 		private readonly Action<string> _onReleaseVersionChanged;
-		private readonly Action _onReview;
+		private readonly Action<string> _onReview;
 		private readonly Action _onProjectUpdate;
 		private readonly Action<bool> _onPublishingChanged;
 		private readonly Button _backButton;
@@ -32,7 +32,7 @@ namespace AweDev.PackageHub.Editor
 			string releaseVersion,
 			Action onBack,
 			Action<string> onReleaseVersionChanged,
-			Action onReview,
+			Action<string> onReview,
 			Action onProjectUpdate,
 			Action<bool> onPublishingChanged)
 		{
@@ -160,7 +160,7 @@ namespace AweDev.PackageHub.Editor
 				{
 					if (PackageHubReleaseWorkflow.TryPrepare(_package, _repositoryPath, releaseState, plan.ReleaseVersion, out string failure))
 					{
-						_onReview();
+						_onReview(plan.Tag);
 					}
 					else
 					{
@@ -347,7 +347,7 @@ namespace AweDev.PackageHub.Editor
 					{
 						if (PackageHubReleaseWorkflow.TryWritePreparedVersion(_package, _repositoryPath, release, out string preparationFailure))
 						{
-							_onReview();
+							_onReview(release.Tag);
 						}
 						else
 						{

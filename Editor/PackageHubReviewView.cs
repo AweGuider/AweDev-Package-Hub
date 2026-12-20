@@ -20,9 +20,9 @@ namespace AweDev.PackageHub.Editor
 		private readonly string _repositoryRoot;
 		private readonly HashSet<string> _selectedPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 		private readonly Button _commitButton;
-		private readonly VisualElement _suggestionRow;
+		private readonly Label _suggestionReason;
 		private readonly Button _suggestion;
-		private readonly Func<IReadOnlyCollection<string>, string> _getSuggestion;
+		private readonly Func<IReadOnlyCollection<string>, (string Message, string Reason)> _getSuggestion;
 		private string _suggestedMessage;
 		private readonly TextField _commitMessage;
 		private readonly Label _contextLabel;
@@ -43,7 +43,7 @@ namespace AweDev.PackageHub.Editor
 			Func<string, bool, PackageHubCommandResult> getDiff = null,
 			Func<IReadOnlyList<string>, string, PackageHubCommandResult> commit = null,
 			string fixedBlockReason = null,
-			Func<IReadOnlyCollection<string>, string> getSuggestion = null,
+			Func<IReadOnlyCollection<string>, (string Message, string Reason)> getSuggestion = null,
 			Action onRefresh = null,
 			string initialMessage = null,
 			IEnumerable<string> initialSelection = null)
@@ -122,22 +122,21 @@ namespace AweDev.PackageHub.Editor
 			_commitMessage.AddToClassList("package-hub-review-commit-message");
 			_commitMessage.RegisterValueChangedCallback(_ => UpdateCommitState());
 			commitArea.Add(_commitMessage);
-			if (_getSuggestion != null)
-			{
-				_suggestionRow = new VisualElement();
-				_suggestionRow.AddToClassList("package-hub-review-suggestion-row");
-				_suggestionRow.style.display = DisplayStyle.None;
-				Label suggestionLabel = new Label("Suggested message");
-				suggestionLabel.AddToClassList("package-hub-review-suggestion-label");
-				_suggestionRow.Add(suggestionLabel);
-				_suggestion = new Button(() => InsertSuggestion(() => EditorUtility.DisplayDialog(
-					"Replace commit message?",
-					"Replace the current commit message with the suggested message?",
-					"Replace", "Cancel")));
-				_suggestion.AddToClassList("package-hub-review-suggestion");
-				_suggestionRow.Add(_suggestion);
-				commitArea.Add(_suggestionRow);
-			}
+			VisualElement suggestionRow = new VisualElement();
+			suggestionRow.AddToClassList("package-hub-review-suggestion-row");
+			Label suggestionLabel = new Label("Suggested message");
+			suggestionLabel.AddToClassList("package-hub-review-suggestion-label");
+			suggestionRow.Add(suggestionLabel);
+			_suggestion = new Button(() => InsertSuggestion(() => EditorUtility.DisplayDialog(
+				"Replace commit message?",
+				"Replace the current commit message with the suggested message?",
+				"Replace", "Cancel")));
+			_suggestion.AddToClassList("package-hub-review-suggestion");
+			suggestionRow.Add(_suggestion);
+			_suggestionReason = new Label();
+			_suggestionReason.AddToClassList("package-hub-review-suggestion");
+			suggestionRow.Add(_suggestionReason);
+			commitArea.Add(suggestionRow);
 
 			_commitButton = new Button(Commit) { text = "Commit Selected Files" };
 			_commitButton.AddToClassList("package-hub-primary-button");
@@ -147,6 +146,7 @@ namespace AweDev.PackageHub.Editor
 			if (!PackageHubGitClient.TryGetRepositoryRoot(repositoryPath, out _repositoryRoot, out string failureReason))
 			{
 				SetMessage(failureReason, true);
+				ShowSuggestion(null, "Restore access to the repository to see a suggestion.");
 				_commitButton.SetEnabled(false);
 				return;
 			}
@@ -169,6 +169,7 @@ namespace AweDev.PackageHub.Editor
 			SetMessage(_fixedBlockReason, _hasBlockedStagedPaths);
 			if (!PackageHubGitClient.TryGetStatus(_repositoryRoot, out PackageHubGitStatus status, out string failureReason))
 			{
+				_hasBlockedStagedPaths = true;
 				SetMessage(failureReason, true);
 				DrawFileGroups();
 				UpdateCommitState();
@@ -392,13 +393,64 @@ namespace AweDev.PackageHub.Editor
 			_commitMessage.Focus();
 		}
 
+		internal static (string Message, string Reason) SuggestPackageChanges(
+			string displayName, IReadOnlyCollection<string> paths, string releaseTag = null)
+		{
+			if (paths.Count == 0)
+			{
+				return (null, "Select files to see a suggested message.");
+			}
+
+			const string prefix = "AweDev ";
+			string area = displayName.StartsWith(prefix, StringComparison.Ordinal) ? displayName.Substring(prefix.Length) : displayName;
+			if (!string.IsNullOrEmpty(releaseTag))
+			{
+				if (!paths.Contains("package.json"))
+				{
+					return (null, "Include package.json to prepare the release with its documentation.");
+				}
+				if (paths.All(PackageHubGitClient.IsReleasePath))
+				{
+					return ($"[Update : {area}] Prepared {releaseTag}", null);
+				}
+			}
+			if (paths.All(path => path != "package.json" && PackageHubGitClient.IsReleasePath(path)))
+			{
+				return ($"[Update : {area}] Updated package documentation", null);
+			}
+
+			return (null, "This selection includes changes beyond documentation. Describe the change in your own words.");
+		}
+
+		private void ShowSuggestion(string message, string reason)
+		{
+			_suggestedMessage = message;
+			bool available = !string.IsNullOrEmpty(message);
+			_suggestion.text = message ?? string.Empty;
+			_suggestion.style.display = available ? DisplayStyle.Flex : DisplayStyle.None;
+			_suggestionReason.text = reason ?? string.Empty;
+			_suggestionReason.style.display = available ? DisplayStyle.None : DisplayStyle.Flex;
+		}
+
 		private void UpdateCommitState()
 		{
-			if (_suggestion != null)
+			if (_hasBlockedStagedPaths)
 			{
-				_suggestedMessage = _hasBlockedStagedPaths ? null : _getSuggestion(_selectedPaths);
-				_suggestionRow.style.display = string.IsNullOrEmpty(_suggestedMessage) ? DisplayStyle.None : DisplayStyle.Flex;
-				_suggestion.text = _suggestedMessage;
+				ShowSuggestion(null, "Resolve the review warning above to see a suggestion.");
+			}
+			else if (_files.Count == 0 || _getSuggestion == null)
+			{
+				ShowSuggestion(null, "There are no changes to suggest a message for.");
+			}
+			else
+			{
+				IReadOnlyCollection<string> paths = _selectedPaths;
+				if (_commit == null)
+				{
+					paths = _selectedPaths.Union(_files.Where(file => file.IsStaged).Select(file => file.Path)).ToArray();
+				}
+				var suggestion = _getSuggestion(paths);
+				ShowSuggestion(suggestion.Message, suggestion.Reason);
 			}
 
 			bool hasExistingStagedChanges = _commit == null && _files.Any(file => file.IsStaged);

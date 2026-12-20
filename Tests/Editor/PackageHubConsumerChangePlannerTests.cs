@@ -7,6 +7,39 @@ namespace AweDev.PackageHub.Editor.Tests
 {
 	internal sealed class PackageHubConsumerChangePlannerTests
 	{
+		[Test]
+		public void GetSuggestion_HubUpgradeWorksWithoutCatalogEntry()
+		{
+			const string id = "com.awedev.package-hub";
+			const string url = "https://github.com/AweGuider/AweDev-Package-Hub.git";
+			const string manifest = "Packages/manifest.json";
+			const string lockFile = "Packages/packages-lock.json";
+			string before = $"{{\"dependencies\":{{\"{id}\":\"{url}#v0.2.0\"}}}}";
+			string after = $"{{\"dependencies\":{{\"{id}\":\"{url}#v0.3.0\"}}}}";
+			string locked = $"{{\"dependencies\":{{\"{id}\":{{\"source\":\"git\",\"version\":\"{url}#v0.3.0\",\"hash\":\"29a2738\"}}}}}}";
+			var changes = PackageHubConsumerChangePlanner.DescribeTaggedChanges(
+				before, after, "{\"dependencies\":{}}", locked, new[] { id }, Array.Empty<string>());
+			var staged = new Dictionary<string, string> { [manifest] = after, [lockFile] = locked };
+			var plan = new PackageHubConsumerChangePlan("", staged, staged, Array.Empty<string>(), new[] { id },
+				Array.Empty<string>(), null, changes);
+
+			var suggestion = plan.GetSuggestion(new[] { manifest, lockFile }, _ => null);
+			Assert.That(suggestion.Message, Is.EqualTo("[Update : Package Hub] Upgraded Package Hub to v0.3.0"));
+			Assert.That(suggestion.Reason, Is.Null);
+		}
+
+		[Test]
+		public void GetSuggestion_UnrecognizedDependencyExplainsMissingMessage()
+		{
+			var files = new Dictionary<string, string> { ["manifest.json"] = "{}", ["packages-lock.json"] = "{}" };
+			var plan = new PackageHubConsumerChangePlan("", files, files, Array.Empty<string>(), Array.Empty<string>(),
+				Array.Empty<string>(), null, Array.Empty<(string, string, bool)>());
+
+			var suggestion = plan.GetSuggestion(files.Keys, _ => null);
+			Assert.That(suggestion.Message, Is.Null);
+			Assert.That(suggestion.Reason, Does.Contain("tagged"));
+		}
+
 		[TestCase(null, false)]
 		[TestCase("v0.1.0", true)]
 		public void DescribeTaggedChange_RecognizesInstallAndUpgrade(string previousTag, bool upgrade)
@@ -50,8 +83,10 @@ namespace AweDev.PackageHub.Editor.Tests
 			var plan = new PackageHubConsumerChangePlan("", staged, staged, Array.Empty<string>(), new[] { "com.awedev.audio" },
 				Array.Empty<string>(), null, new[] { ("com.awedev.audio", "v0.1.1", true) });
 
-			Assert.That(plan.SuggestCommitMessage(new[] { manifest }, _ => "Audio"), Is.Null);
-			Assert.That(plan.SuggestCommitMessage(new[] { manifest, lockFile }, _ => "Audio"),
+			var partial = plan.GetSuggestion(new[] { manifest }, _ => "Audio");
+			Assert.That(partial.Message, Is.Null);
+			Assert.That(partial.Reason, Does.Contain("Select both"));
+			Assert.That(plan.GetSuggestion(new[] { manifest, lockFile }, _ => "Audio").Message,
 				Is.EqualTo("[Update : Project Dependencies] Upgraded Audio to v0.1.1"));
 		}
 
@@ -93,7 +128,7 @@ namespace AweDev.PackageHub.Editor.Tests
 			var plan = new PackageHubConsumerChangePlan("", staged, staged, Array.Empty<string>(), Array.Empty<string>(),
 				Array.Empty<string>(), null, new[] { ("audio", "v0.1.1", upgradeAudio), ("sequence", "v0.1.3", upgradeSequence) });
 
-			Assert.That(plan.SuggestCommitMessage(new[] { manifest, lockFile }, id => id == "audio" ? "Audio" : "Level Sequence"),
+			Assert.That(plan.GetSuggestion(new[] { manifest, lockFile }, id => id == "audio" ? "Audio" : "Level Sequence").Message,
 				Is.EqualTo(expectedMessage));
 		}
 

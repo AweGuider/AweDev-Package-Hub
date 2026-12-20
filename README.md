@@ -30,7 +30,15 @@ Initialize the consuming Unity project as a Git repository and commit its curren
 2. Check **Install version** and choose **Install Stable** under **Available action**. Leave **Local repository** blank for a stable install.
 3. When the package shows **Stable**, use **Project Update > Review Project Update** to review and commit both dependency files together.
 
-If **Install Stable** is missing and **Available action** reports unrelated dependency changes, finish reviewing those changes first, then refresh the Hub and select the package again. You can type a commit message or choose the inline suggestion when the selected files contain only supported tagged installs or upgrades and their transitive lock changes.
+If **Install Stable** is missing and **Available action** reports unrelated dependency changes, finish reviewing those changes first, then refresh the Hub and select the package again. Select both dependency files to get a suggested message for supported tagged installs and upgrades, including Package Hub itself.
+
+## Commit suggestions
+
+**Review & Commit** shows a suggested message or explains why one is unavailable. Click a suggestion to insert it, then edit it as needed. The Hub asks before replacing an existing draft.
+
+- In release preparation, include `package.json` to suggest the prepared tag.
+- In ordinary package review, select only `README.md`, `CHANGELOG.md` or files under `Documentation~/` for a documentation message. Already staged files count toward the selection.
+- For source changes, write a message describing the behavior you changed.
 
 ## How it works
 

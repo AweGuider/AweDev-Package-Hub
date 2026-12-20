@@ -874,7 +874,8 @@ namespace AweDev.PackageHub.Editor
 				$"{package.DisplayName} changes",
 				null,
 				package.DisplayName,
-				package.Id);
+				package.Id,
+				getSuggestion: paths => PackageHubReviewView.SuggestPackageChanges(package.DisplayName, paths));
 		}
 
 		private void OpenConsumerReview()
@@ -913,7 +914,7 @@ namespace AweDev.PackageHub.Editor
 				plan.Commit,
 				plan.CommitBlockReason,
 				HandleConsumerReviewChanged,
-				paths => plan.SuggestCommitMessage(paths, id => catalog.FirstOrDefault(package => package.Id == id)?.DisplayName),
+				paths => plan.GetSuggestion(paths, id => catalog.FirstOrDefault(package => package.Id == id)?.DisplayName),
 				RefreshConsumerReview,
 				message,
 				selectedPaths);
@@ -929,7 +930,7 @@ namespace AweDev.PackageHub.Editor
 			Func<IReadOnlyList<string>, string, PackageHubCommandResult> commit = null,
 			string fixedBlockReason = null,
 			Action<bool> onRepositoryChanged = null,
-			Func<IReadOnlyCollection<string>, string> getSuggestion = null,
+			Func<IReadOnlyCollection<string>, (string Message, string Reason)> getSuggestion = null,
 			Action onRefresh = null,
 			string initialMessage = null,
 			IEnumerable<string> initialSelection = null)
@@ -1079,9 +1080,10 @@ namespace AweDev.PackageHub.Editor
 				repositorySetting.ReleaseVersion,
 				CloseRelease,
 				version => SaveReleaseVersion(package, repositorySetting, version),
-				() => OpenReview(
+				tag => OpenReview(
 					repositorySetting.LocalPath, $"{package.DisplayName} release preparation",
 					PackageHubGitClient.IsReleasePath, package.DisplayName, package.Id,
+					getSuggestion: paths => PackageHubReviewView.SuggestPackageChanges(package.DisplayName, paths, tag),
 					onRepositoryChanged: succeeded =>
 					{
 						if (succeeded)

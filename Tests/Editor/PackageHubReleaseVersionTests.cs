@@ -1,9 +1,50 @@
 using NUnit.Framework;
+using UnityEngine.UIElements;
 
 namespace AweDev.PackageHub.Editor.Tests
 {
 	internal sealed class PackageHubReleaseVersionTests
 	{
+		[Test]
+		public void ReleaseSuggestion_UsesPreparedTagAndPackageName()
+		{
+			var suggestion = PackageHubReviewView.SuggestPackageChanges("AweDev Level Sequence",
+				new[] { "README.md", "package.json", "CHANGELOG.md" }, "v0.2.0");
+			Assert.That(suggestion.Message, Is.EqualTo("[Update : Level Sequence] Prepared v0.2.0"));
+			Assert.That(suggestion.Reason, Is.Null);
+		}
+
+		[Test]
+		public void PackageSuggestion_RecognizesDocumentationOnly()
+		{
+			var suggestion = PackageHubReviewView.SuggestPackageChanges("Example", new[] { "README.md", "Documentation~/image.png" });
+			Assert.That(suggestion.Message, Is.EqualTo("[Update : Example] Updated package documentation"));
+			Assert.That(suggestion.Reason, Is.Null);
+		}
+
+		[TestCase("README.md", "v0.2.0", "package.json")]
+		[TestCase("Editor/Example.cs", null, "documentation")]
+		[TestCase(null, null, "Select files")]
+		public void PackageSuggestion_ExplainsMissingMessage(string file, string tag, string expected)
+		{
+			string[] files = file == null ? System.Array.Empty<string>() : new[] { file };
+			var suggestion = PackageHubReviewView.SuggestPackageChanges("Example", files, tag);
+			Assert.That(suggestion.Message, Is.Null);
+			Assert.That(suggestion.Reason, Does.Contain(expected));
+		}
+
+		[Test]
+		public void Review_KeepsSuggestionSectionVisibleOnRepositoryError()
+		{
+			var view = new PackageHubReviewView("", "Review", null, () => { }, _ => { }, initialMessage: "My draft");
+			var row = view.Q(className: "package-hub-review-suggestion-row");
+			Assert.That(row.style.display.value, Is.EqualTo(DisplayStyle.Flex));
+			var reason = row.Q<Label>(className: "package-hub-review-suggestion");
+			Assert.That(reason.text, Does.Contain("repository"));
+			Assert.That(reason.style.display.value, Is.EqualTo(DisplayStyle.Flex));
+			Assert.That(view.CommitMessage, Is.EqualTo("My draft"));
+		}
+
 		[TestCase("README.md")]
 		[TestCase("CHANGELOG.md")]
 		[TestCase("Documentation~/level-sequence.md")]

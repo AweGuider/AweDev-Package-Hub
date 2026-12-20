@@ -8,6 +8,8 @@ namespace AweDev.PackageHub.Editor
 {
 	internal sealed class PackageHubConsumerChangePlan
 	{
+		internal const string HubId = "com.awedev.package-hub";
+
 		private readonly HashSet<string> _deletedPaths;
 		private readonly Dictionary<string, string> _stagedContents;
 		private readonly Dictionary<string, string> _sourceContents;
@@ -41,24 +43,44 @@ namespace AweDev.PackageHub.Editor
 		public IReadOnlyList<string> ChangedPackageIds { get; }
 		public IReadOnlyList<string> IgnoredPackageIds { get; }
 		public string CommitBlockReason { get; }
-		internal string SuggestCommitMessage(IReadOnlyCollection<string> selectedPaths, Func<string, string> getDisplayName)
+		internal (string Message, string Reason) GetSuggestion(IReadOnlyCollection<string> paths, Func<string, string> getDisplayName)
 		{
-			if (_taggedChanges.Count == 0 || !string.IsNullOrEmpty(CommitBlockReason) ||
-				selectedPaths.Count != _stagedContents.Count || !selectedPaths.All(_stagedContents.ContainsKey))
+			if (!string.IsNullOrEmpty(CommitBlockReason))
 			{
-				return null;
+				return (null, "Resolve the commit warning above before requesting a suggestion.");
+			}
+			if (_deletedPaths.Count > 0)
+			{
+				return (null, "Describe the embedded package removal in your own message.");
+			}
+			if (_stagedContents.Count != 2)
+			{
+				return (null, "A tagged update needs changes to both manifest.json and packages-lock.json.");
+			}
+			if (paths.Count != _stagedContents.Count || !paths.All(_stagedContents.ContainsKey))
+			{
+				return (null, "Select both manifest.json and packages-lock.json to see a suggestion.");
+			}
+			if (_taggedChanges.Count == 0)
+			{
+				return (null, "The changes could not be matched to tagged installs or upgrades for known packages.");
+			}
+
+			if (_taggedChanges.Count == 1 && _taggedChanges[0].Id == HubId && _taggedChanges[0].Upgrade)
+			{
+				return ($"[Update : Package Hub] Upgraded Package Hub to {_taggedChanges[0].Tag}", null);
 			}
 
 			string action = _taggedChanges.Any(change => change.Upgrade) ? "Update" : "Add";
 			string[] clauses = _taggedChanges.Select((change, index) =>
 			{
-				string displayName = getDisplayName(change.Id);
+				string displayName = change.Id == HubId ? "Package Hub" : getDisplayName(change.Id);
 				string name = string.IsNullOrWhiteSpace(displayName) ? change.Id : displayName;
 				string clause = change.Upgrade ? $"Upgraded {name} to {change.Tag}" : $"Installed {name} {change.Tag}";
 				return index == 0 ? clause : char.ToLowerInvariant(clause[0]) + clause.Substring(1);
 			}).ToArray();
 			string message = clauses.Length == 1 ? clauses[0] : $"{string.Join(", ", clauses.Take(clauses.Length - 1))} and {clauses[clauses.Length - 1]}";
-			return $"[{action} : Project Dependencies] {message}";
+			return ($"[{action} : Project Dependencies] {message}", null);
 		}
 
 		public PackageHubCommandResult GetDiff(string relativePath, bool staged)
@@ -285,7 +307,7 @@ namespace AweDev.PackageHub.Editor
 			}
 
 			HashSet<string> directChanges = GetChangedIds(manifest, after, manifestBaseline, before);
-			if (directChanges.Count == 0 || !directChanges.IsSubsetOf(managedIds))
+			if (directChanges.Count == 0 || !directChanges.IsSubsetOf(managedIds.Append(PackageHubConsumerChangePlan.HubId)))
 			{
 				return noSuggestion;
 			}
