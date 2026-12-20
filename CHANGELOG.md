@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.3.0] - 2026-12-21
+
+- Added the root `README.md` and files under `Documentation~/` to release review and publication checks.
+- Kept the `package.json` version change mandatory and checked both sides of renames to catch unrelated changes.
+
 ## [0.2.0] - 2026-12-12
 
 - Added editable Project Update commit-message suggestions for single and multiple tagged package changes.

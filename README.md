@@ -58,9 +58,15 @@ Use **Settings** to edit or remove a custom entry. The package ID identifies the
 
 1. Clone the package repository and check out its development branch (`dev` by default) with the matching remote upstream. Set **Local repository** in its Hub entry, choose **Save Settings**, then **Use For Development**. Unity reads the package from that checkout.
 2. Use **Review & Commit** to inspect and commit your package changes. Review outgoing commits before choosing **Push**.
-3. For a release, start from a clean checkout with a release branch (`main` by default) that can fast-forward. Choose **Prepare Release**, select the new version, and review preflight and Unity validation. Resolve failed checks. For any Unity version marked **Not Run**, use **Override** only if you explicitly accept the missing evidence. Choose **Prepare Version**, review and commit the package manifest and any changelog edits, then review the exact ref updates and tag before confirming publication.
+3. For a release, start from a clean checkout with a release branch (`main` by default) that can fast-forward. Choose **Prepare Release**, select the new version, and review preflight and Unity validation. Resolve failed checks. For any Unity version marked **Not Run**, use **Override** only if you explicitly accept the missing evidence. Choose **Prepare Version** to update `package.json`. Use **Review & Commit** to commit the version and any release documentation. Review the exact ref updates and tag before confirming publication.
 4. Watch the current checkpoint while the Hub publishes. If an operation stops, read the failed step, resolve the reported problem, and choose **Resume Release**.
 5. After Unity resolves the published tag, follow **Review Project Update** to commit the consumer dependency files separately. To leave local development without publishing, choose **Return To Stable**.
+
+### Files you can include in a release
+
+Commit source code and tests before choosing **Prepare Version**. From that point until publication, the release must include a change to the root `package.json`. It can also include the root `CHANGELOG.md`, the root `README.md`, and files anywhere under `Documentation~/`, including images.
+
+After editing those files, choose **Refresh** in **Review & Commit**. Commit all pending release changes and make sure the checkout is clean. Package Hub checks the full diff since preparation, including both paths of a rename.
 
 ![Package Hub package details showing Stable, the Git source, and resolved version 0.1.1](Documentation~/images/stable-package.png)
 
