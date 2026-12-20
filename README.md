@@ -13,11 +13,11 @@ Package Hub includes Audio and Level Sequence in its built-in catalog. It suppor
 Use Unity 2022.3 or later with Git installed. Choose a published Hub tag in the repository's [tag list](https://github.com/AweGuider/AweDev-Package-Hub/tags).
 
 1. Open **Window > Package Manager** in the consuming project.
-2. Choose **+ > Add package from git URL** and enter the following URL with the published tag in place of `TAG`.
+2. Choose **+ > Add package from git URL** and enter the URL below for v0.4.0. To install another release, replace the tag after `#`.
 3. Wait for Unity to finish importing the package, then open **Window > AweDev > Package Hub**.
 
 ```text
-https://github.com/AweGuider/AweDev-Package-Hub.git#TAG
+https://github.com/AweGuider/AweDev-Package-Hub.git#v0.4.0
 ```
 
 A shared consumer install should keep the tagged dependency and Unity's matching lock file entry together.
@@ -30,13 +30,14 @@ Initialize the consuming Unity project as a Git repository and commit its curren
 2. Check **Install version** and choose **Install Stable** under **Available action**. Leave **Local repository** blank for a stable install.
 3. When the package shows **Stable**, use **Project Update > Review Project Update** to review and commit both dependency files together.
 
-If **Install Stable** is missing and **Available action** reports unrelated dependency changes, finish reviewing those changes first, then refresh the Hub and select the package again. Select both dependency files to get a suggested message for supported tagged installs and upgrades, including Package Hub itself.
+If **Install Stable** is missing and **Available action** reports unrelated dependency changes, finish reviewing those changes first, then refresh the Hub and select the package again.
 
 ## Commit suggestions
 
 **Review & Commit** shows a suggested message or explains why one is unavailable. Click a suggestion to insert it, then edit it as needed. The Hub asks before replacing an existing draft.
 
-- In release preparation, include `package.json` to suggest the prepared tag.
+- In **Project Update**, select both `manifest.json` and `packages-lock.json`. The Hub checks that the tagged dependencies match the resolved Git versions. For an upgrade of the Hub alone, the suggestion is `[Update : Package Hub] Upgraded Package Hub to v0.4.0` when installing this release.
+- In a new or resumed release, include `package.json` to get a message using the prepared tag, for example `[Update : Level Sequence] Prepared v0.2.0`.
 - In ordinary package review, select only `README.md`, `CHANGELOG.md` or files under `Documentation~/` for a documentation message. Already staged files count toward the selection.
 - For source changes, write a message describing the behavior you changed.
 

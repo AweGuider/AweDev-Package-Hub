@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.4.0] - 2026-12-21
+
+- Added commit suggestions for new and resumed releases, documentation-only package changes, and upgrades to Package Hub itself.
+- Kept the **Suggested message** section visible when a suggestion is unavailable. It now explains missing selections, review blockers, and unsupported changes.
+- Included already staged package files when deciding whether a documentation suggestion fits the commit.
+
 ## [0.3.0] - 2026-12-21
 
 - Added the root `README.md` and files under `Documentation~/` to release review and publication checks.
