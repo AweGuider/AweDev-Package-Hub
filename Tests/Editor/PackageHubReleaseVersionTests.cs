@@ -4,6 +4,34 @@ namespace AweDev.PackageHub.Editor.Tests
 {
 	internal sealed class PackageHubReleaseVersionTests
 	{
+		[TestCase("README.md")]
+		[TestCase("CHANGELOG.md")]
+		[TestCase("Documentation~/level-sequence.md")]
+		[TestCase("Documentation~/images/Group preview.png")]
+		public void ReleaseReviewAndValidation_AllowDocumentation(string path)
+		{
+			Assert.That(PackageHubGitClient.IsReleasePath(path), Is.True);
+			Assert.That(PackageHubGitClient.AreReleaseChangesAllowed(new[] { "package.json", path }), Is.True);
+		}
+
+		[TestCase("Editor/README.md")]
+		[TestCase("README.md.meta")]
+		[TestCase("Documentation~Other/guide.md")]
+		[TestCase("Documentation~/../Runtime/Level.cs")]
+		[TestCase("Runtime/Level.cs")]
+		public void ReleaseReviewAndValidation_RejectUnrelatedFiles(string path)
+		{
+			Assert.That(PackageHubGitClient.IsReleasePath(path), Is.False);
+			Assert.That(PackageHubGitClient.AreReleaseChangesAllowed(new[] { "package.json", "README.md", path }), Is.False);
+		}
+
+		[Test]
+		public void ReleaseValidation_RequiresPackageManifest()
+		{
+			Assert.That(PackageHubGitClient.AreReleaseChangesAllowed(new[] { "README.md", "CHANGELOG.md" }), Is.False);
+			Assert.That(PackageHubGitClient.AreReleaseChangesAllowed(new[] { "package.json" }), Is.True);
+		}
+
 		[TestCase("0.1.0", PackageHubVersionIncrement.Patch, "0.1.1")]
 		[TestCase("0.1.9", PackageHubVersionIncrement.Minor, "0.2.0")]
 		[TestCase("1.9.9", PackageHubVersionIncrement.Major, "2.0.0")]

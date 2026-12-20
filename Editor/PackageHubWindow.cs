@@ -906,7 +906,7 @@ namespace AweDev.PackageHub.Editor
 			OpenReview(
 				plan.RepositoryRoot,
 				"Consumer dependency changes",
-				plan.ChangedPaths,
+				new HashSet<string>(plan.ChangedPaths, StringComparer.OrdinalIgnoreCase).Contains,
 				"Project Update",
 				ProjectUpdateEntryId,
 				plan.GetDiff,
@@ -922,7 +922,7 @@ namespace AweDev.PackageHub.Editor
 		private void OpenReview(
 			string repositoryPath,
 			string reviewTitle,
-			IEnumerable<string> allowedPaths,
+			Func<string, bool> isAllowedPath,
 			string contextTitle,
 			string contextId,
 			Func<string, bool, PackageHubCommandResult> getDiff = null,
@@ -944,7 +944,7 @@ namespace AweDev.PackageHub.Editor
 			_reviewView = new PackageHubReviewView(
 				repositoryPath,
 				reviewTitle,
-				allowedPaths,
+				isAllowedPath,
 				CloseReview,
 				onRepositoryChanged ?? (_ => RefreshNavigationState()),
 				getDiff,
@@ -1081,7 +1081,7 @@ namespace AweDev.PackageHub.Editor
 				version => SaveReleaseVersion(package, repositorySetting, version),
 				() => OpenReview(
 					repositorySetting.LocalPath, $"{package.DisplayName} release preparation",
-					new[] { "package.json", "CHANGELOG.md" }, package.DisplayName, package.Id,
+					PackageHubGitClient.IsReleasePath, package.DisplayName, package.Id,
 					onRepositoryChanged: succeeded =>
 					{
 						if (succeeded)

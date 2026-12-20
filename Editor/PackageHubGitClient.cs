@@ -866,13 +866,29 @@ namespace AweDev.PackageHub.Editor
 				GitStateDirectoryExists(root, "rebase-merge") || GitStateDirectoryExists(root, "rebase-apply");
 		}
 
+		internal static bool IsReleasePath(string path)
+		{
+			const string documentation = "Documentation~/";
+			return path == "package.json" || path == "CHANGELOG.md" || path == "README.md" ||
+				(path.StartsWith(documentation, StringComparison.Ordinal) && path.Length > documentation.Length &&
+				 !path.Split('/').Any(part => part.Length == 0 || part == "." || part == ".."));
+		}
+
+		internal static bool AreReleaseChangesAllowed(string[] paths)
+		{
+			return paths.Contains("package.json") && paths.All(IsReleasePath);
+		}
+
 		internal static bool IsReviewedReleaseCommit(PackageHubReleaseExecution release, string commit)
 		{
-			PackageHubCommandResult changed = RunGit(release.Root, new[] { "diff", "--name-only", release.PreparationHead, commit, "--" });
-			return RunGit(release.Root, new[] { "merge-base", "--is-ancestor", release.PreparationHead, commit }).IsSuccessful &&
-				changed.IsSuccessful && changed.StandardOutput.Split('\n').Select(path => path.Trim())
-					.All(path => path == "package.json" || path == "CHANGELOG.md") &&
-				changed.StandardOutput.Split('\n').Any(path => path.Trim() == "package.json");
+			// Check both sides of renames so a source deletion cannot hide behind a documentation destination.
+			PackageHubCommandResult changed = RunGit(release.Root, new[]
+			{
+				"diff", "--name-only", "--no-renames", "-z", release.PreparationHead, commit, "--"
+			});
+			return changed.IsSuccessful &&
+				RunGit(release.Root, new[] { "merge-base", "--is-ancestor", release.PreparationHead, commit }).IsSuccessful &&
+				AreReleaseChangesAllowed(changed.StandardOutput.Split(new[] { '\0' }, StringSplitOptions.RemoveEmptyEntries));
 		}
 
 		internal static bool CanCreateLightweightReleaseTag(string root)

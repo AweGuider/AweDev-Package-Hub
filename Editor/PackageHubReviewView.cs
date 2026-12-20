@@ -10,7 +10,7 @@ namespace AweDev.PackageHub.Editor
 {
 	internal sealed class PackageHubReviewView : VisualElement
 	{
-		private readonly HashSet<string> _allowedPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+		private readonly Func<string, bool> _isAllowedPath;
 		private readonly List<PackageHubGitFile> _files = new List<PackageHubGitFile>();
 		private readonly Action _onBack;
 		private readonly Action<bool> _onRepositoryChanged;
@@ -37,7 +37,7 @@ namespace AweDev.PackageHub.Editor
 		public PackageHubReviewView(
 			string repositoryPath,
 			string title,
-			IEnumerable<string> allowedPaths,
+			Func<string, bool> isAllowedPath,
 			Action onBack,
 			Action<bool> onRepositoryChanged,
 			Func<string, bool, PackageHubCommandResult> getDiff = null,
@@ -58,13 +58,7 @@ namespace AweDev.PackageHub.Editor
 			{
 				_selectedPaths.UnionWith(initialSelection);
 			}
-			if (allowedPaths != null)
-			{
-				foreach (string allowedPath in allowedPaths)
-				{
-					_allowedPaths.Add(allowedPath);
-				}
-			}
+			_isAllowedPath = isAllowedPath;
 
 			AddToClassList("package-hub-review");
 			VisualElement header = new VisualElement();
@@ -185,10 +179,10 @@ namespace AweDev.PackageHub.Editor
 				? $"{_repositoryRoot}  ·  {status.Branch}"
 				: $"{_repositoryRoot}  ·  {status.Branch} → {status.Upstream}";
 			IEnumerable<PackageHubGitFile> visibleFiles = status.Files;
-			if (_allowedPaths.Count > 0)
+			if (_isAllowedPath != null)
 			{
 				string[] blockedStagedPaths = status.Files
-					.Where(file => file.IsStaged && !_allowedPaths.Contains(file.Path))
+					.Where(file => file.IsStaged && !_isAllowedPath(file.Path))
 					.Select(file => file.Path)
 					.ToArray();
 				if (blockedStagedPaths.Length > 0)
@@ -200,7 +194,7 @@ namespace AweDev.PackageHub.Editor
 						true);
 				}
 
-				visibleFiles = visibleFiles.Where(file => _allowedPaths.Contains(file.Path));
+				visibleFiles = visibleFiles.Where(file => _isAllowedPath(file.Path));
 			}
 
 			_files.AddRange(visibleFiles);
@@ -209,8 +203,8 @@ namespace AweDev.PackageHub.Editor
 			DrawFileGroups();
 			if (_files.Count == 0 && !_hasBlockedStagedPaths)
 			{
-				SetMessage(_allowedPaths.Count > 0
-					? "No consumer dependency changes are pending."
+				SetMessage(_isAllowedPath != null
+					? "No changes are pending for this review."
 					: "Repository is clean.", false);
 			}
 
